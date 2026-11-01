@@ -1411,6 +1411,16 @@ impl ThreadHistoryBuilder {
     }
 
     fn handle_turn_started(&mut self, payload: &TurnStartedEvent) {
+        // A thread runs one turn at a time, so a turn still open when another one starts has
+        // stopped running, usually because a crash cut it off before its terminal record. Its
+        // own terminal record can still arrive later and then decides how it ended.
+        if let Some(turn) = self.current_turn.as_mut().filter(|turn| {
+            turn.id != payload.turn_id && matches!(turn.status, TurnStatus::InProgress)
+        }) {
+            turn.status = TurnStatus::Interrupted;
+            let changed_turn = ThreadHistoryTurnMetadata::from_pending_turn(turn);
+            self.record_changed_turn(changed_turn);
+        }
         self.finish_current_turn();
         let mut turn = self
             .new_turn(Some(payload.turn_id.clone()))
@@ -1429,7 +1439,10 @@ impl ThreadHistoryBuilder {
             if let Some(error) = terminal_error.as_ref() {
                 turn.status = TurnStatus::Failed;
                 turn.error = Some(error.clone());
-            } else if matches!(turn.status, TurnStatus::Completed | TurnStatus::InProgress) {
+            } else if matches!(
+                turn.status,
+                TurnStatus::Completed | TurnStatus::InProgress | TurnStatus::Interrupted
+            ) {
                 turn.status = TurnStatus::Completed;
             }
             turn.completed_at = payload.completed_at;
@@ -1457,7 +1470,12 @@ impl ThreadHistoryBuilder {
             if let Some(error) = terminal_error.as_ref() {
                 turn.status = TurnStatus::Failed;
                 turn.error = Some(error.clone());
-            } else if matches!(turn.status, TurnStatus::Completed | TurnStatus::InProgress) {
+            } else if matches!(
+                turn.status,
+                // A turn interrupted because a later turn started can still record its own
+                // completion afterwards; that record decides how the turn ended.
+                TurnStatus::Completed | TurnStatus::InProgress | TurnStatus::Interrupted
+            ) {
                 turn.status = TurnStatus::Completed;
             }
             turn.completed_at = payload.completed_at;
