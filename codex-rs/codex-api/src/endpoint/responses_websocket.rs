@@ -989,6 +989,7 @@ fn map_ws_error(err: WsError, url: &Url) -> ApiError {
 #[derive(Debug, Deserialize)]
 struct WrappedWebsocketError {
     code: Option<String>,
+    param: Option<Value>,
     message: Option<String>,
     #[serde(default)]
     headers: Option<Value>,
@@ -1042,6 +1043,11 @@ fn map_wrapped_websocket_error_event(
                 Some(WEBSOCKET_CONNECTION_LIMIT_REACHED_MESSAGE)
             }
             PREVIOUS_RESPONSE_NOT_FOUND_CODE => Some(PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE),
+            "unsupported_persisted_item_context"
+                if error.param.as_ref().and_then(Value::as_str) == Some("previous_response_id") =>
+            {
+                Some("Previous response cannot be replayed. Retrying the full request.")
+            }
             _ => None,
         }
     {
@@ -1694,6 +1700,38 @@ mod tests {
                 error.retry_delay(/*retry_count*/ 1).is_some(),
                 status == 503
             );
+        }
+    }
+
+    #[test]
+    fn persisted_context_recovery_only_retries_rejected_continuations() {
+        let code = "unsupported_persisted_item_context";
+        for (code, param, retry) in [
+            (code, "previous_response_id", true),
+            (code, "input", false),
+            ("invalid_value", "previous_response_id", false),
+        ] {
+            let payload = json!({
+                "type": "error",
+                "status": 400,
+                "error": {"code": code, "param": param, "message": "cannot replay"}
+            })
+            .to_string();
+            let event = parse_wrapped_websocket_error_event(&payload).expect("error event");
+            let error = map_wrapped_websocket_error_event(event, payload).expect("mapped error");
+            if retry {
+                assert!(
+                    matches!(error, ApiError::Retryable { message, .. } if message == "cannot replay")
+                );
+            } else {
+                assert!(matches!(
+                    error,
+                    ApiError::Transport(TransportError::Http {
+                        status: StatusCode::BAD_REQUEST,
+                        ..
+                    })
+                ));
+            }
         }
     }
 
