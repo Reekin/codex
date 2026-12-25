@@ -49,6 +49,7 @@ Read only the target feature reference unless integration work needs more.
 | Large request upload resilience | `ft/large-request-upload-resilience-<upstream-version>` | lifecycle policy | `references/feature-large-request-upload-resilience.md` |
 | Request input preparation | `ft/request-input-preparation-<upstream-version>` | typed projection | `references/feature-request-input-preparation.md` |
 | Stream retry timeout | `ft/stream-retry-timeout-<upstream-version>` | lifecycle policy | `references/feature-stream-retry-timeout.md` |
+| Persisted context recovery | `ft/persisted-context-recovery-<upstream-version>` | lifecycle policy | `references/feature-persisted-context-recovery.md` |
 | Auth-independent tool exposure | `ft/auth-independent-tools-<upstream-version>` | typed projection | `references/feature-auth-independent-tools.md` |
 | Image-generation options | `ft/imagegen-options-<upstream-version>` | typed projection | `references/feature-imagegen-options.md` |
 | Context usage breakdown | `ft/context-usage-breakdown-<upstream-version>` | typed projection | `references/feature-context-usage-breakdown.md` |
