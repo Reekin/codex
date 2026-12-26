@@ -1,6 +1,7 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::Config;
+use crate::state::SessionState;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
@@ -18,6 +19,8 @@ pub(crate) struct ContextWindowTokenStatus {
     pub(crate) full_context_window_limit_reached: bool,
     pub(crate) token_limit_reached: bool,
     pub(crate) turn_end_compaction_threshold_reached: bool,
+    /// Active context tokens at which `token_limit_reached` becomes true.
+    pub(crate) auto_compact_token_limit: Option<i64>,
     pending_input_policy: PendingInputPolicy,
 }
 
@@ -90,6 +93,14 @@ async fn context_window_token_status_with_config(
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
     let state = sess.state.lock().await;
+    context_window_token_status_for_state(&state, config, model_info)
+}
+
+pub(super) fn context_window_token_status_for_state(
+    state: &SessionState,
+    config: &Config,
+    model_info: &ModelInfo,
+) -> ContextWindowTokenStatus {
     let active_context_tokens = state.get_total_token_usage();
 
     // Count either the full active context or only the tokens added after the initial prefix.
@@ -143,6 +154,15 @@ async fn context_window_token_status_with_config(
     let token_limit_reached = buffered_auto_compact_limit
         .is_some_and(|limit| auto_compact_scope_tokens >= limit)
         || full_context_window_limit_reached;
+    // Express the scoped trigger in active-context tokens so clients can compare it to usage.
+    let scope_offset = active_context_tokens.saturating_sub(auto_compact_scope_tokens);
+    let auto_compact_token_limit = [
+        buffered_auto_compact_limit.map(|limit| limit.saturating_add(scope_offset)),
+        full_context_window_limit,
+    ]
+    .into_iter()
+    .flatten()
+    .min();
     let post_turn_percent = config.model_post_turn_compact_threshold_percent;
     let turn_end_compaction_threshold_reached = post_turn_percent > 0
         && (token_limit_reached
@@ -180,5 +200,6 @@ async fn context_window_token_status_with_config(
         full_context_window_limit_reached,
         token_limit_reached,
         turn_end_compaction_threshold_reached,
+        auto_compact_token_limit,
     }
 }

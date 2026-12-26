@@ -901,7 +901,6 @@ async fn drain_to_completed(
     phase: CompactionPhase,
 ) -> CodexResult<CompactionResponse> {
     let turn_context = step_context.turn.as_ref();
-    let mut includes_reasoning = turn_context.model_info().use_responses_lite;
     let cancellation = &step_context.turn_cancellation;
     let mut stream = request
         .open(
@@ -942,9 +941,8 @@ async fn drain_to_completed(
         match event {
             // Keep each attempt isolated until the response completes successfully.
             Ok(ResponseEvent::OutputItemDone(item)) => output.push(item),
-            Ok(ResponseEvent::ServerReasoningIncluded(included)) => {
-                includes_reasoning = included;
-            }
+            // Provider usage totals already cover retained reasoning.
+            Ok(ResponseEvent::ServerReasoningIncluded(_)) => {}
             Ok(ResponseEvent::RateLimits(snapshot)) => {
                 sess.update_rate_limits(turn_context, snapshot).await;
             }
@@ -984,7 +982,6 @@ async fn drain_to_completed(
                         provider: token_usage,
                         charge: hook_output,
                     },
-                    includes_reasoning,
                 )
                 .await?;
                 return Ok(CompactionResponse {

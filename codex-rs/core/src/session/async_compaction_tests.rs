@@ -112,7 +112,6 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(trigger: Compac
             ..Default::default()
         }
         .into(),
-        /*includes_reasoning*/ false,
     )
     .await
     .expect("record usage");

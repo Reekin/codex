@@ -63,6 +63,8 @@ use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
+use codex_protocol::models::ReasoningItemContent;
+use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::protocol::InterAgentCommunication;
@@ -1315,19 +1317,16 @@ impl ContextManager {
         self.review_history = review_history;
     }
 
+    /// Adds `usage` to the totals; `active_usage` becomes the latest active-context measurement.
     pub(crate) fn update_token_info(
         &mut self,
         usage: &TokenUsage,
+        active_usage: &TokenUsage,
         model_context_window: Option<i64>,
-        includes_reasoning: bool,
         input_item_count: usize,
     ) {
-        let info = TokenUsageInfo::new_or_append(
-            &self.token_info,
-            usage,
-            includes_reasoning,
-            model_context_window,
-        );
+        let mut info = TokenUsageInfo::new_or_append(&self.token_info, usage, model_context_window);
+        info.last_token_usage = active_usage.clone();
         let covered_item_count = self
             .last_model_output_item_count
             .unwrap_or(0)
@@ -1355,32 +1354,6 @@ impl ContextManager {
             .unwrap_or(self.items.len());
     }
 
-    fn get_non_last_reasoning_items_tokens(&self) -> i64 {
-        // Get reasoning items excluding all the ones after the last instruction boundary.
-        let Some(last_user_index) = self.items.iter().rposition(is_instruction_turn_boundary)
-        else {
-            return 0;
-        };
-
-        self.items
-            .iter()
-            // Reasoning after the usage boundary is already included in the tail estimate.
-            .take(last_user_index.min(self.last_server_reported_usage_item_count))
-            .filter(|envelope| {
-                matches!(
-                    &envelope.item,
-                    ResponseItem::Reasoning {
-                        encrypted_content: Some(_),
-                        ..
-                    }
-                )
-            })
-            .map(|envelope| {
-                estimate_item_token_count_with_audio(&envelope.item, &self.file_audio_durations)
-            })
-            .fold(0i64, i64::saturating_add)
-    }
-
     // Keep failed or usage-less output in the estimate until a usable count covers it.
     pub(crate) fn items_since_last_usage(
         &self,
@@ -1390,24 +1363,15 @@ impl ContextManager {
             .map(|envelope| &envelope.item)
     }
 
+    /// Active context usage: the provider-reported total of the latest response plus local
+    /// items appended after it. Provider totals already account for retained reasoning.
     pub(crate) fn get_total_token_usage(&self) -> i64 {
         let last_tokens = self
             .token_info
             .as_ref()
             .map(|info| info.last_token_usage.total_tokens)
             .unwrap_or(0);
-        let unreported_tokens = self.estimated_tokens_since_last_usage();
-        if self
-            .token_info
-            .as_ref()
-            .is_some_and(|info| info.last_usage_includes_reasoning == Some(true))
-        {
-            last_tokens.saturating_add(unreported_tokens)
-        } else {
-            last_tokens
-                .saturating_add(self.get_non_last_reasoning_items_tokens())
-                .saturating_add(unreported_tokens)
-        }
+        last_tokens.saturating_add(self.estimated_tokens_since_last_usage())
     }
 
     pub(crate) fn estimated_tokens_since_last_usage(&self) -> i64 {
@@ -1625,7 +1589,24 @@ fn estimate_response_item_model_visible_bytes(
         ResponseItem::Reasoning {
             encrypted_content: Some(content),
             ..
-        } => i64::try_from(estimate_reasoning_length(content.len())).unwrap_or(i64::MAX),
+        } if !content.is_empty() => {
+            i64::try_from(estimate_reasoning_length(content.len())).unwrap_or(i64::MAX)
+        }
+        // Providers with plaintext reasoning send an empty encrypted payload; the visible
+        // summary and content are what the model reads back.
+        ResponseItem::Reasoning {
+            summary,
+            content,
+            encrypted_content: Some(_),
+            ..
+        } => summary
+            .iter()
+            .map(|ReasoningItemReasoningSummary::SummaryText { text }| text_bytes(text))
+            .chain(content.iter().flatten().map(|part| match part {
+                ReasoningItemContent::ReasoningText { text }
+                | ReasoningItemContent::Text { text } => text_bytes(text),
+            }))
+            .fold(0i64, i64::saturating_add),
         ResponseItem::Compaction {
             encrypted_content: content,
             ..
@@ -1780,7 +1761,7 @@ pub(crate) fn estimate_image_reference_bytes(
     }
 }
 
-fn estimate_audio_reference_bytes(
+pub(super) fn estimate_audio_reference_bytes(
     audio: &AudioReference,
     audio_durations: &FileAudioDurations,
 ) -> i64 {

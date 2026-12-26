@@ -264,6 +264,7 @@ mod approved_plan;
 mod code_mode_warning;
 mod compaction_replacement;
 mod config_refresh;
+mod context_usage;
 pub(crate) mod context_window;
 mod daemon_recovery;
 mod environment;
@@ -321,6 +322,7 @@ mod world_state;
 use self::code_mode_warning::unsupported_code_mode_warning;
 use self::compaction_replacement::CompactedHistoryReplacement;
 pub(crate) use self::compaction_replacement::PrefixCompactionInstallation;
+pub(crate) use self::context_usage::ResponseContext;
 pub(crate) use self::environment::ThreadEnvironmentDefaults;
 use self::handlers::StandaloneCompaction;
 #[cfg(test)]
@@ -463,11 +465,8 @@ use codex_utils_stream_parser::ProposedPlanSegment;
 /// Whether reported usage updates the installed context baseline or only spending.
 #[derive(Clone, Copy)]
 pub(crate) enum TokenUsageContext {
-    Sampling {
-        includes_reasoning: bool,
-        /// Input history length before the response, including requests with no output items.
-        input_item_count: usize,
-    },
+    /// Usage that measures the active context, qualified by the request it answered.
+    Sampling(ResponseContext),
     SpendingOnly,
 }
 
@@ -6494,17 +6493,13 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         usage: crate::client_common::SamplingUsage,
-        includes_reasoning: bool,
     ) -> CodexResult<()> {
         let result = self
             .record_token_usage_info(
                 turn_context,
                 &turn_context.initial_settings,
                 usage,
-                TokenUsageContext::Sampling {
-                    includes_reasoning,
-                    input_item_count: 0,
-                },
+                TokenUsageContext::Sampling(ResponseContext::default()),
             )
             .await;
         self.send_token_count_event(turn_context).await;
@@ -6612,37 +6607,38 @@ impl Session {
             let token_info = {
                 let mut state = self.state.lock().await;
                 match context {
-                    TokenUsageContext::Sampling {
-                        includes_reasoning,
-                        input_item_count,
-                    } => {
+                    TokenUsageContext::Sampling(response)
+                        if !response.is_stale(state.history.history_version()) =>
+                    {
+                        let active_usage = response.active_usage(token_usage);
                         state.update_token_info_from_usage(
                             token_usage,
+                            &active_usage,
                             turn_context.model_context_window(),
-                            includes_reasoning,
-                            input_item_count,
+                            response.input_item_count,
                         );
                         if matches!(
                             turn_context.config.model_auto_compact_token_limit_scope,
                             AutoCompactTokenLimitScope::BodyAfterPrefix
                         ) {
-                            state.ensure_auto_compact_window_server_prefill_from_usage(token_usage);
+                            state.ensure_auto_compact_window_server_prefill_from_usage(
+                                &active_usage,
+                            );
                         }
                         state.token_info()
                     }
-                    TokenUsageContext::SpendingOnly => {
+                    TokenUsageContext::Sampling(_) | TokenUsageContext::SpendingOnly => {
                         let mut info = state.token_info().unwrap_or(TokenUsageInfo {
                             total_token_usage: TokenUsage::default(),
-                            last_usage_includes_reasoning: None,
                             last_token_usage: TokenUsage::default(),
                             model_context_window: turn_context.model_context_window(),
+                            context_usage: None,
                         });
                         info.total_token_usage.add_assign(token_usage);
                         state.set_token_info(Some(info.clone()));
 
                         // Contributors receive the reported usage; stored context stays unchanged.
                         info.last_token_usage = token_usage.clone();
-                        info.last_usage_includes_reasoning = None;
                         info.model_context_window = turn_context
                             .model_context_window()
                             .or(info.model_context_window);
@@ -6695,9 +6691,9 @@ impl Session {
             let mut state = self.state.lock().await;
             let mut info = state.token_info().unwrap_or(TokenUsageInfo {
                 total_token_usage: TokenUsage::default(),
-                last_usage_includes_reasoning: None,
                 last_token_usage: TokenUsage::default(),
                 model_context_window: None,
+                context_usage: None,
             });
 
             info.last_token_usage = TokenUsage {
@@ -6714,8 +6710,6 @@ impl Session {
                 info.model_context_window = Some(model_context_window);
             }
 
-            // The local estimate already includes every retained reasoning item.
-            info.last_usage_includes_reasoning = Some(true);
             state
                 .history
                 .set_token_info_with_boundary(Some(info), history.raw_items().len());
@@ -6759,7 +6753,8 @@ impl Session {
 
     pub(crate) async fn send_token_count_event(&self, turn_context: &TurnContext) {
         let (info, rate_limits) = {
-            let state = self.state.lock().await;
+            let mut state = self.state.lock().await;
+            state.refresh_context_usage(turn_context);
             state.token_info_and_rate_limits()
         };
         let event = EventMsg::TokenCount(TokenCountEvent { info, rate_limits });

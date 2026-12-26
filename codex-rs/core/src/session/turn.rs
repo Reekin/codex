@@ -2199,7 +2199,7 @@ async fn run_sampling_request(
             native_realtime_origin,
             ..
         } = input;
-        let input_item_count = history.raw_items().len();
+        let request_context = super::ResponseContext::from_history(&history);
         // A yielded cell retains its issuing attempt, even when the stream retries
         // with the same step extension data.
         let sampling_step_context = Arc::new(StepContext {
@@ -2254,6 +2254,7 @@ async fn run_sampling_request(
             (submitted, pending)
         };
         drop(history);
+        sess.record_request_overhead(&prompt).await;
         let mut draining_for_mailbox = false;
         let mut saw_output = false;
         let tool_cancellation = cancellation_token.child_token();
@@ -2269,7 +2270,7 @@ async fn run_sampling_request(
             prompt,
             &mut audio_recovery,
             pending_audio,
-            input_item_count,
+            request_context,
             unfinished_plan_id,
             cancellation_token.child_token(),
             &mut draining_for_mailbox,
@@ -3214,7 +3215,7 @@ async fn try_run_sampling_request(
     prompt: Prompt,
     audio_recovery: &mut crate::compact_audio::Recovery,
     mut pending_audio: Option<codex_history::AcceptedFileAudio>,
-    input_item_count: usize,
+    request_context: super::ResponseContext,
     unfinished_plan_id: &mut Option<String>,
     cancellation_token: CancellationToken,
     draining_for_mailbox: &mut bool,
@@ -3274,7 +3275,7 @@ async fn try_run_sampling_request(
     let mut response_completed = false;
     let mut terminal_response = None;
     let mut requested_drain = false;
-    let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
+    let mut response_context = request_context;
     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
     let prompt = Arc::new(prompt);
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
@@ -3552,6 +3553,7 @@ async fn try_run_sampling_request(
                 }
             }
             ResponseEvent::OutputItemDone(item) => {
+                response_context.observe(&item);
                 *saw_output |= responses_metadata.sampling_request_id.is_some();
                 between_items = true;
                 // Serving emits one final value immediately before this item's completion.
@@ -3871,9 +3873,8 @@ async fn try_run_sampling_request(
                 )
                 .await;
             }
-            ResponseEvent::ServerReasoningIncluded(included) => {
-                includes_reasoning = included;
-            }
+            // Provider usage totals already cover retained reasoning.
+            ResponseEvent::ServerReasoningIncluded(_) => {}
             ResponseEvent::RateLimits(snapshot) => {
                 // Update internal state with latest rate limits, but defer sending until
                 // token usage is available to avoid duplicate TokenCount events.
@@ -3956,10 +3957,7 @@ async fn try_run_sampling_request(
                         if retry_prompt.is_some() {
                             super::TokenUsageContext::SpendingOnly
                         } else {
-                            super::TokenUsageContext::Sampling {
-                                includes_reasoning,
-                                input_item_count,
-                            }
+                            super::TokenUsageContext::Sampling(response_context)
                         },
                     )
                     .await;
@@ -3985,7 +3983,7 @@ async fn try_run_sampling_request(
                         sampled_text.reset_for_retry();
                     }
                     pending_assessment = None;
-                    includes_reasoning = step_context.settings.model_info.use_responses_lite;
+                    response_context = request_context;
                     stream = match stream_request(prompt).or_cancel(&cancellation_token).await {
                         Ok(Ok(stream)) => stream,
                         Ok(Err(error)) => break Err(error),
