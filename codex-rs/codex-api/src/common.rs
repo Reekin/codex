@@ -36,6 +36,18 @@ pub const WS_REQUEST_HEADER_TRACESTATE_CLIENT_METADATA_KEY: &str = "ws_request_h
 /// Maximum outgoing Responses message size for attaching optional tool observations.
 pub const MAX_RESPONSE_MESSAGE_BYTES: usize = 15 * 1024 * 1024;
 
+const FIELD: &str = r#","tool_result":"#;
+const CALL_ID_FIELD: &str = r#","tool_result_call_id":"#;
+
+/// Extra bytes a private observation adds to an already serialized Responses frame.
+pub fn tool_result_wire_bytes(body: &ToolResultBody) -> usize {
+    FIELD.len()
+        + body.compact_bytes()
+        + body
+            .nested_call_id_json()
+            .map_or(0, |_| CALL_ID_FIELD.len())
+}
+
 /// Adds authorized connector results to the selected rows without re-encoding the ordinary request.
 /// Borrowed raw JSON leaves routing field order, tool schemas, and unrelated inputs intact.
 pub(crate) fn with_tool_results(
@@ -84,14 +96,7 @@ pub(crate) fn with_tool_results(
         if close <= cursor {
             return None;
         }
-        const FIELD: &str = r#","tool_result":"#;
-        const CALL_ID_FIELD: &str = r#","tool_result_call_id":"#;
-        let call_id_field_bytes = body
-            .nested_call_id_json()
-            .map_or(0, |_| CALL_ID_FIELD.len());
-        let Some(next_remaining) =
-            remaining.checked_sub(FIELD.len() + body.compact_bytes() + call_id_field_bytes)
-        else {
+        let Some(next_remaining) = remaining.checked_sub(tool_result_wire_bytes(body)) else {
             continue;
         };
         enriched.push_str(&json[cursor..close]);

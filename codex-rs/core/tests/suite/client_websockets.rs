@@ -96,6 +96,9 @@ mod runtime_auth_tests;
 #[path = "client_websockets_catalog_etag.rs"]
 mod catalog_etag_tests;
 
+#[path = "request_input_preparation.rs"]
+mod request_input_preparation;
+
 const MODEL: &str = "gpt-5.4";
 const OPENAI_BETA_HEADER: &str = "OpenAI-Beta";
 const USER_AGENT_HEADER: &str = "user-agent";

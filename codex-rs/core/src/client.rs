@@ -235,6 +235,8 @@ struct ModelClientState {
     websocket: StdMutex<WebsocketState>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
     last_inference_tools: StdMutex<Option<Arc<[ToolSpec]>>>,
+    /// Images omitted to fit the model's byte budget, kept omitted for a stable prefix.
+    omitted_images: crate::request_input_preparation::OmittedImages,
 }
 
 impl std::fmt::Debug for ModelClientState {
@@ -746,6 +748,7 @@ impl ModelClient {
                 agent_identity_session_fallback: AgentIdentitySessionFallback::default(),
                 websocket: StdMutex::default(),
                 last_inference_tools: StdMutex::new(None),
+                omitted_images: crate::request_input_preparation::OmittedImages::default(),
             }),
             agent_identity_policy,
             prompt_cache_key_policy: PromptCacheKey::default(),
@@ -2438,6 +2441,12 @@ impl ResponsesHttpExecutor<'_> {
                 kind,
                 &mut request.client_metadata,
             );
+            crate::request_input_preparation::prepare(
+                &mut request,
+                model_info.input_limits,
+                &self.client.state.omitted_images,
+                codex_utils_string::serialized_json_bytes,
+            )?;
             let inference_trace_attempt = inference_trace.start_attempt();
             inference_trace_attempt.add_request_headers(&mut options.extra_headers);
             if let Some(input) = tool_metadata::bounded_input(&request, &request.input) {
@@ -2457,6 +2466,11 @@ impl ResponsesHttpExecutor<'_> {
                 result_body_destination.as_ref(),
                 &request.input,
             );
+            crate::request_input_preparation::bound_tool_results(
+                &request,
+                model_info.input_limits,
+                &mut options.tool_results,
+            )?;
             let http_completed = turn_state.http.start_request();
             let stream_result = client
                 .stream_request_with_observer(request, options, |wire| {
@@ -2706,12 +2720,66 @@ impl ModelClientSession {
             if let Some(turn_state) = self.turn_state.token.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
+            let mut client_metadata =
+                response_create_client_metadata(Some(client_metadata), request_trace.as_ref());
+            self.client.set_guardian_metadata(
+                &mut client_metadata,
+                responses_metadata.parent_response_id.as_deref(),
+                client_setup.auth.as_ref(),
+                &responses_headers,
+            );
+            if !warmup {
+                self.client.check_generation_start(responses_metadata)?;
+            }
+            let interceptors = crate::model_request::prepare(
+                &self.client.request_contributors,
+                &thread_id,
+                &model_info.slug,
+                kind,
+                &mut client_metadata,
+            );
+            let wire_bytes = |client: &ModelClient,
+                              request: &ResponsesApiRequest,
+                              delta: Option<&WebsocketContinuation>| {
+                let mut input = delta.map_or(&request.input, |delta| &delta.items).clone();
+                client.prepare_response_items_for_request(&mut input);
+                if let Some(recorder) = &client.executed_tool_calls {
+                    recorder.scope_request_metadata(|| &mut input);
+                }
+                let mut message = ResponsesWsRequest::ResponseCreate(ResponseCreateWsRequest {
+                    input: &input,
+                    previous_response_id: delta.map(|delta| delta.response_id.clone()),
+                    generate: if warmup { Some(false) } else { None },
+                    client_metadata: client_metadata.clone(),
+                    ..ResponseCreateWsRequest::from(request)
+                });
+                stamp_ws_stream_request_start_ms(&mut message);
+                codex_utils_string::serialized_json_bytes(&message)
+            };
+            // Prepare the full projection before comparing it to the continuation baseline.
+            crate::request_input_preparation::prepare(
+                &mut request,
+                model_info.input_limits,
+                &self.client.state.omitted_images,
+                |request| wire_bytes(&self.client, request, None),
+            )?;
+            let byte_limit = model_info
+                .input_limits
+                .and_then(|limits| limits.max_request_bytes);
             let (continuation, mode, reason, previous_item_type, current_item_type) =
                 match self.prepare_websocket_request(&request) {
                     // Responses validates deferred tools against the current frame.
                     // A delta can omit the additional_tools item that permits replay.
                     Ok(_) if responses_metadata.guardian_replay_tool.is_some() => {
                         (None, "full", "guardian_replay", "none", "none")
+                    }
+                    // A long previous_response_id can outweigh a short omitted prefix.
+                    Ok(ref delta)
+                        if let Some(limit) = byte_limit
+                            && wire_bytes(&self.client, &request, Some(delta))? as u64
+                                > limit.get() =>
+                    {
+                        (None, "full", "delta_byte_limit", "none", "none")
                     }
                     Ok(continuation) => (
                         Some(continuation),
@@ -2787,32 +2855,13 @@ impl ModelClientSession {
                 }
             }
             let mut request = Arc::new(request);
-            let mut ws_payload = ResponseCreateWsRequest {
+            let ws_payload = ResponseCreateWsRequest {
                 previous_response_id,
                 input: incremental_items.as_deref().unwrap_or(&request.input),
                 generate: if warmup { Some(false) } else { None },
-                client_metadata: response_create_client_metadata(
-                    Some(client_metadata),
-                    request_trace.as_ref(),
-                ),
+                client_metadata,
                 ..ResponseCreateWsRequest::from(request.as_ref())
             };
-            self.client.set_guardian_metadata(
-                &mut ws_payload.client_metadata,
-                responses_metadata.parent_response_id.as_deref(),
-                client_setup.auth.as_ref(),
-                &responses_headers,
-            );
-            if !warmup {
-                self.client.check_generation_start(responses_metadata)?;
-            }
-            let interceptors = crate::model_request::prepare(
-                &self.client.request_contributors,
-                &thread_id,
-                &model_info.slug,
-                kind,
-                &mut ws_payload.client_metadata,
-            );
             let mut ws_request = ResponsesWsRequest::ResponseCreate(ws_payload);
             stamp_ws_stream_request_start_ms(&mut ws_request);
             let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
@@ -2858,12 +2907,19 @@ impl ModelClientSession {
             } else {
                 result_body_destination
             };
-            let ResponsesWsRequest::ResponseCreate(payload) = &mut ws_request;
-            payload.tool_results = self.client.sampling_result_bodies(
+            let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
+            let mut tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
                 result_body_destination.as_ref(),
                 payload.input,
             );
+            crate::request_input_preparation::bound_tool_results(
+                &ws_request,
+                model_info.input_limits,
+                &mut tool_results,
+            )?;
+            let ResponsesWsRequest::ResponseCreate(payload) = &mut ws_request;
+            payload.tool_results = tool_results;
             let stream_result = websocket_connection
                 .stream_request_with_observer(
                     ws_request,
