@@ -94,9 +94,9 @@ skill:
 Do not begin broad implementation edits until the previous implementation and new hook points are
 accounted for.
 
-Port one feature per agent and let that agent own its validation loop below until the report is
-clean. The orchestrator merges validated branches and reads only each agent's summary and report,
-which keeps CI waits, logs, and failure triage out of the shared context.
+Port one feature per agent. Hand off the committed tip, static review, tests and integration
+notes as soon as the feature is ready. Release the agent slot for the next feature. The
+orchestrator merges the reviewed tips locally and owns the shared validation run.
 
 ## Choose The Port Shape
 
@@ -196,17 +196,19 @@ full-suite approval. Do not copy version-sensitive commands into this skill.
 
 ### Remote Validation
 
-Push a branch to `validation/<name>` (for example
-`git push origin ft/<feature>-<version>:refs/heads/validation/<feature>-<version>`) to run the
-`personal-port-validation` workflow. It tests the crates the branch changes relative to its
+Merge all selected features locally first. Push the composed tip once with
+`git push origin integration-<version>:refs/heads/validation/integration-<version>`.
+This is the remote gate for all included features, so overlapping crates are tested together.
+The `personal-port-validation` workflow tests the crates the integration changes relative to its
 upstream tag plus the end-to-end crates that depend on them, runs the same tests on the plain
 upstream tag once per crate and version, and publishes a `validation-report` artifact and job
 summary listing only the failures the branch adds, with pending snapshot files. Upstream's own
 failures in CI are environment noise and appear only as a count. Read the report instead of raw
 JUnit output; wait with a single `gh run watch` rather than repeated polling.
 
-Validate each feature branch this way before merging it into the integration branch, so failures
-arrive attributed to one feature instead of mixed in the integration. An upstream test that fails
+Trace new failures to the relevant merge or interaction using the report. Only when attribution
+is unclear, isolate a subset on `validation/diagnostic-<name>`. Fix the owning feature or the
+integration seam and validate the corrected composed tip. An upstream test that fails
 only because the feature changes default behavior means the feature needs a flag (see "Isolate
 Default-Changing Behavior"); fix the gating rather than editing upstream expectations.
 
@@ -231,9 +233,8 @@ a `write_schema_fixtures` binary in others), stage the result, and confirm the s
 contains only the intended protocol changes; line-ending churn in the working tree is normalized
 on commit.
 
-After every feature branch has a clean validation report, merge them into the integration branch,
-push it to `validation/integration-<version>` for the composed run, then push the integration
-branch itself. The release workflow compiles every workspace test target alongside the release
+After the composed report is clean, push the same integration commit for release with its
+acceptance tag. The release workflow compiles every workspace test target alongside the release
 packages, because release builds leave test code out and a test that stops compiling would
 otherwise hide every unit test in its crate; publishing waits for it and the Windows package, and
 the macOS package is attached to the same release when its slower build finishes. Return failures
@@ -257,12 +258,12 @@ and the new contract as the review baseline.
 
 Build the target integration branch from the knowledge baseline, then:
 
-1. Merge each accepted feature branch separately and preserve its commit identity. Do not squash
+1. Merge each statically reviewed feature branch separately and preserve its commit identity. Do not squash
    all features into one integration commit.
 2. Resolve only cross-feature conflicts in integration commits.
 3. Carry forward integration-owned packaging and release automation.
-4. Run composed smoke paths for feature interactions.
-5. Update feature references only when stable behavior or portability constraints changed.
+4. Update feature references only when stable behavior or portability constraints changed.
+5. Run the shared remote validation above. Record each included feature tip against that report.
 6. Tag every accepted feature as `personal/<feature>/<upstream-version>`. Use `-r<N>` for another
    accepted revision on the same upstream version and never move an existing tag.
 7. After every feature declared in the port brief is accepted and merged, create the immutable

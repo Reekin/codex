@@ -1,10 +1,9 @@
 name: Personal port validation
 
-# Runs the tests a personal-port branch can affect and reports only the failures it adds over the
-# upstream tag it is built on. Push a feature or integration branch to `validation/<name>` to run it.
+# Validate the combined port. Reserve diagnostic branches for isolating a failing subset.
 on:
   push:
-    branches: ["validation/**"]
+    branches: ["validation/integration-*", "validation/diagnostic-*"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

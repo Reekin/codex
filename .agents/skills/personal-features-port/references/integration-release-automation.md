@@ -33,8 +33,8 @@ When creating the target integration knowledge baseline:
 
 Before push, verify:
 
-- every included feature has a clean remote validation report and the composed integration run is
-  clean (see `SKILL.md`); real-path P0 acceptance and integration smoke paths run against the
+- the release commit matches the clean composed validation report covering all reviewed feature
+  tips (see `SKILL.md`); real-path P0 acceptance and integration smoke paths run against the
   packaged binary after the remote build;
 - all required binaries and runtime assets are staged;
 - workflow syntax and shell continuations are valid;
