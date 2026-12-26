@@ -38,6 +38,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install unzip for setup-ci tool archives
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install unzip --yes --no-progress
+
       - uses: ./.github/actions/setup-ci
 
       - name: Keep Cargo output in the workspace target directory
