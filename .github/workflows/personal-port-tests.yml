@@ -97,6 +97,8 @@ jobs:
             if [ -n "${{ inputs.helper_args }}" ]; then
               cargo build --profile dev-small ${{ inputs.helper_args }} --bins
             fi
+            # Avoid linking the core, app-server and TUI test binaries concurrently on hosted runners.
+            export CARGO_BUILD_JOBS=1
             # The partition count matches the caller's three-shard matrix.
             cargo nextest run --cargo-profile dev-small --no-fail-fast \
               --partition "hash:${{ inputs.shard }}/3" ${{ inputs.package_args }}
