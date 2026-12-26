@@ -13,8 +13,6 @@ use crate::agent_communication::AgentCommunicationKind;
 use crate::agent_communication::MessageDelivery;
 use crate::config::Config;
 use crate::config::RolloutBudgetConfig;
-use crate::context::ContextualUserFragment;
-use crate::context::SubagentNotification;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::session_prefix::format_inter_agent_completion_message;
 use crate::thread_manager::ResumeThreadWithHistoryOptions;
@@ -32,8 +30,6 @@ use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::SubAgentActivityItem;
 use codex_protocol::items::TurnItem;
-use codex_protocol::models::ContentItemMetadata;
-use codex_protocol::models::ContentItemNamespace;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HasLegacyEvent;
@@ -72,6 +68,7 @@ pub(in crate::agent) use spawn_guard::SpawnOwner;
 mod api;
 mod budget;
 mod completion;
+mod continuation;
 mod delivery;
 mod execution;
 mod guardian_root_evidence;
@@ -304,7 +301,10 @@ impl LocalAgentControl {
                 .filter(|_| terminal_result)
                 .and_then(|thread| Arc::clone(&thread.residency_gate).try_read_owned().ok());
             if !communication.trigger_turn
-                && (thread.is_none() || (terminal_result && guard.is_none()))
+                && (thread.is_none()
+                    || (terminal_result
+                        && (guard.is_none()
+                            || thread.is_some_and(|thread| thread.continues_subagent_results()))))
             {
                 // A reporting child already holds membership until it publishes the result.
                 let _membership = (!terminal_result)
@@ -596,27 +596,15 @@ impl LocalAgentControl {
             let Ok(parent_thread) = state.get_thread(parent_thread_id).await else {
                 return;
             };
-            let config = parent_thread.config().await;
-            let namespace = match parent_thread
-                .multi_agent_version()
-                .unwrap_or_else(|| config.multi_agent_version_from_features())
+            if !child_uses_multi_agent_v2
+                && parent_thread.continues_subagent_results()
+                && continuation::resumes_parent(&status)
             {
-                MultiAgentVersion::Disabled => None,
-                MultiAgentVersion::V1 => Some(ContentItemNamespace::MultiAgentV1),
-                MultiAgentVersion::V2 | MultiAgentVersion::V3 => Some(
-                    config
-                        .multi_agent_v2
-                        .tool_namespace
-                        .clone()
-                        .map(ContentItemNamespace::from)
-                        .unwrap_or(ContentItemNamespace::Functions),
-                ),
-            };
+                // The child's terminal-turn hook also handles follow-ups.
+                return;
+            }
             parent_thread
-                .inject_fragment_without_turn(
-                    SubagentNotification::new(child_reference.as_str(), status)
-                        .with_metadata(ContentItemMetadata::tool(namespace)),
-                )
+                .deliver_legacy_status(&child_reference, status)
                 .await;
         };
         tokio::spawn(async move {

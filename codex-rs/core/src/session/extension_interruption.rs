@@ -94,6 +94,7 @@ impl Session {
                 turn_id: turn.turn_id.clone(),
                 admitted: turn.admitted,
                 from_recorded_mail: turn.from_recorded_mail,
+                for_subagent_result: turn.for_subagent_result,
                 task: None,
                 sampling_interrupt: None,
                 turn_state: Arc::clone(&turn.turn_state),

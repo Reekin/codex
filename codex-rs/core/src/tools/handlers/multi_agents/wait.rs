@@ -18,11 +18,15 @@ use tokio::time::timeout_at;
 #[derive(Default)]
 pub(crate) struct Handler {
     options: WaitAgentTimeoutOptions,
+    subagent_continuation: bool,
 }
 
 impl Handler {
-    pub(crate) fn new(options: WaitAgentTimeoutOptions) -> Self {
-        Self { options }
+    pub(crate) fn new(options: WaitAgentTimeoutOptions, subagent_continuation: bool) -> Self {
+        Self {
+            options,
+            subagent_continuation,
+        }
     }
 }
 
@@ -32,7 +36,7 @@ impl ToolExecutor<ToolInvocation> for Handler {
     }
 
     fn spec(&self) -> ToolSpec {
-        create_wait_agent_tool_v1(self.options)
+        create_wait_agent_tool_v1(self.options, self.subagent_continuation)
     }
 
     fn search_info(&self) -> Option<ToolSearchInfo> {
@@ -175,9 +179,20 @@ impl Handler {
             }
         }
 
+        let mut steered = false;
         let statuses = if !initial_final_statuses.is_empty() {
             initial_final_statuses
         } else {
+            // Watch the queued user input, so coalesced mailbox activity cannot hide steering.
+            let steer = tokio_util::sync::CancellationToken::new();
+            let _watch = if self.subagent_continuation {
+                session
+                    .input_queue
+                    .watch_user_input(&session.active_turn, &turn.sub_id, steer.clone())
+                    .await
+            } else {
+                None
+            };
             let mut futures = FuturesUnordered::new();
             for (id, rx) in status_rxs.into_iter() {
                 futures.push(wait_for_final_status(id, rx));
@@ -185,7 +200,14 @@ impl Handler {
             let mut results = Vec::new();
             let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
             loop {
-                match timeout_at(deadline, futures.next()).await {
+                let next = tokio::select! {
+                    () = steer.cancelled(), if self.subagent_continuation => {
+                        steered = true;
+                        break;
+                    }
+                    next = timeout_at(deadline, futures.next()) => next,
+                };
+                match next {
                     Ok(Some(Ok(Some(result)))) => {
                         results.push(result);
                         break;
@@ -208,7 +230,7 @@ impl Handler {
             results
         };
 
-        let timed_out = statuses.is_empty();
+        let timed_out = statuses.is_empty() && !steered;
         let mut statuses_by_id = statuses.clone().into_iter().collect::<HashMap<_, _>>();
         let status = wait_tool_call_status(&statuses_by_id);
         statuses_by_id.retain(|id, status| {

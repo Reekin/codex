@@ -41,6 +41,8 @@ pub(crate) struct ActiveTurn {
     pub(crate) admitted: bool,
     /// This turn was reserved to wake on agent mail already recorded in history.
     pub(crate) from_recorded_mail: bool,
+    /// A reserved child-result wake must honor interruption before task registration.
+    pub(crate) for_subagent_result: bool,
     pub(crate) task: Option<RunningTask>,
     pub(crate) sampling_interrupt: Option<SamplingInterrupt>,
     /// Present when input admission is closed; cancelled when the final batch is recorded.
@@ -78,6 +80,7 @@ impl Default for ActiveTurn {
             turn_id: None,
             admitted: false,
             from_recorded_mail: false,
+            for_subagent_result: false,
             task: None,
             sampling_interrupt: None,
             finishing: None,

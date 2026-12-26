@@ -12611,7 +12611,7 @@ fn gate_host_admission(session: &mut Arc<Session>) -> async_channel::Receiver<on
     rx
 }
 
-pub(super) async fn submit_steer_only(
+pub(crate) async fn submit_steer_only(
     sess: &Arc<Session>,
     input: Vec<ResolvedUserInput>,
     expected_turn_id: &str,

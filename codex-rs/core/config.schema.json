@@ -1498,6 +1498,9 @@
             "step_model_switching": {
               "type": "boolean"
             },
+            "subagent_continuation": {
+              "type": "boolean"
+            },
             "subagent_default_context_limits": {
               "type": "boolean"
             },
@@ -9312,6 +9315,9 @@
           "type": "boolean"
         },
         "step_model_switching": {
+          "type": "boolean"
+        },
+        "subagent_continuation": {
           "type": "boolean"
         },
         "subagent_default_context_limits": {

@@ -1914,6 +1914,12 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 let spawn = multi_agent_v2_handler(
                     SpawnAgentHandlerV2::new(
                         SpawnAgentToolOptions {
+                            subagent_continuation: turn_context.multi_agent_version
+                                == MultiAgentVersion::V2
+                                && turn_context
+                                    .config
+                                    .features
+                                    .enabled(Feature::SubagentContinuation),
                             available_models: turn_context.available_models.clone(),
                             expose_service_tier,
                             expose_environment_ids: turn_context
@@ -2030,6 +2036,10 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             }
             registry.add_with_exposure(
                 SpawnAgentHandler::new(SpawnAgentToolOptions {
+                    subagent_continuation: turn_context
+                        .config
+                        .features
+                        .enabled(Feature::SubagentContinuation),
                     available_models: turn_context.available_models.clone(),
                     multi_agent_version: turn_context.multi_agent_version,
                     hide_model_catalog_in_context,
@@ -2049,8 +2059,16 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             );
             registry.add_with_exposure(SendInputHandler, exposure);
             registry.add_with_exposure(ResumeAgentHandler, exposure);
-            registry
-                .add_with_exposure(WaitAgentHandler::new(context.wait_agent_timeouts), exposure);
+            registry.add_with_exposure(
+                WaitAgentHandler::new(
+                    context.wait_agent_timeouts,
+                    turn_context
+                        .config
+                        .features
+                        .enabled(Feature::SubagentContinuation),
+                ),
+                exposure,
+            );
             registry.add_with_exposure(CloseAgentHandler, exposure);
         }
     }
