@@ -17,6 +17,7 @@ use codex_analytics::CompactionPhase;
 use codex_features::Feature;
 use codex_model_provider::RemoteCompactionSupport;
 use codex_otel::auth_storage::AuthStorageOriginator;
+use codex_protocol::openai_models::ModelInfo;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -39,7 +40,7 @@ pub(crate) struct AsyncCompactionState {
     shutdown_cancellation: CancellationToken,
 }
 
-pub(super) fn enabled(sess: &Session, turn_context: &TurnContext) -> bool {
+pub(super) fn enabled(sess: &Session, turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
     let features = &turn_context.config.features;
     features.enabled(Feature::AsyncCompaction)
         && sess.allows_auto_compaction()
@@ -47,7 +48,10 @@ pub(super) fn enabled(sess: &Session, turn_context: &TurnContext) -> bool {
             && turn_context.session_source.is_non_root_agent())
         && !features.enabled(Feature::TokenBudget)
         && matches!(
-            turn_context.provider.capabilities().remote_compaction,
+            crate::compaction_policy::remote_compaction_support(
+                turn_context.provider.capabilities().remote_compaction,
+                model_info,
+            ),
             RemoteCompactionSupport::V2
         )
 }
@@ -66,7 +70,7 @@ pub(super) async fn maybe_start(
     if matches!(phase, CompactionPhase::PreTurn) && turn_state.is_none() {
         return;
     }
-    if !enabled(sess, turn_context)
+    if !enabled(sess, turn_context, &step_context.settings.model_info)
         || sess.work_budget().is_exhausted()
         || token_status.token_limit_reached
         || (matches!(phase, CompactionPhase::PostTurn)
@@ -157,8 +161,9 @@ pub(super) async fn maybe_start(
 pub(super) async fn take_ready(
     sess: &Session,
     turn_context: &TurnContext,
+    model_info: &ModelInfo,
 ) -> Option<Box<BackgroundCompactionCandidate>> {
-    if !enabled(sess, turn_context) {
+    if !enabled(sess, turn_context, model_info) {
         return None;
     }
     let mut state = sess.state.lock().await;
@@ -179,7 +184,7 @@ pub(crate) async fn wait_for_pending(
     sess: &Session,
     step_context: &StepContext,
 ) -> Option<Box<BackgroundCompactionCandidate>> {
-    if !enabled(sess, &step_context.turn) {
+    if !enabled(sess, &step_context.turn, &step_context.settings.model_info) {
         return None;
     }
     let result = {

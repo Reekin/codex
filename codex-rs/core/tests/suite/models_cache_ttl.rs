@@ -739,6 +739,7 @@ fn test_remote_model(slug: &str, priority: i32) -> ModelInfo {
         auto_compact_token_limit: None,
         comp_hash: None,
         retains_prior_reasoning: true,
+        supports_remote_compaction: true,
         effective_context_window_percent: 95,
         experimental_supported_tools: Vec::new(),
         input_modalities: default_input_modalities(),

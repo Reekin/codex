@@ -262,6 +262,7 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
+    let model_info = &step_context.settings.model_info;
     let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
         codex_hooks::SamplingKind::ForegroundCompaction,
     );
@@ -286,10 +287,7 @@ async fn run_compact_task_inner_impl(
 
     let mut history = sess.clone_history().await;
     let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
-    history.record_items(
-        &[prompt.into()],
-        turn_context.model_info().truncation_policy.into(),
-    );
+    history.record_items(&[prompt.into()], model_info.truncation_policy.into());
     let mut fallback_instructions = sess.get_prompt_base_instructions().await;
     if let Some(text) = history
         .raw_items()
@@ -303,8 +301,7 @@ async fn run_compact_task_inner_impl(
 
     let mut retry_state = ResponsesStreamRetryState::default();
     let mut audio_retries = 0;
-    let budget_audio =
-        crate::compact_audio::applies(&turn_context, &turn_context.model_info().input_modalities);
+    let budget_audio = crate::compact_audio::applies(&turn_context, &model_info.input_modalities);
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
@@ -313,7 +310,7 @@ async fn run_compact_task_inner_impl(
         let mut turn_input = history
             .clone()
             .for_prompt_annotated(
-                &turn_context.model_info().input_modalities,
+                &model_info.input_modalities,
                 sess.services.image_store.as_ref(),
             )
             .await;
@@ -485,7 +482,7 @@ async fn run_compact_task_inner_impl(
             window_number,
             window_ids,
             compaction_response_id: Some(compaction_response.response_id),
-            compaction_model_hash: turn_context.model_info().comp_hash.clone(),
+            compaction_model_hash: model_info.comp_hash.clone(),
             reviewer_compaction_hash: None,
         },
     )
@@ -901,26 +898,24 @@ async fn drain_to_completed(
     phase: CompactionPhase,
 ) -> CodexResult<CompactionResponse> {
     let turn_context = step_context.turn.as_ref();
+    let settings = &step_context.settings;
     let cancellation = &step_context.turn_cancellation;
     let mut stream = request
         .open(
             sess,
             step_context,
-            &turn_context.model_info().slug,
+            &settings.model_info.slug,
             cancellation,
             client_session.open_model_response(
                 prompt,
-                turn_context.model_info(),
-                &turn_context.session_telemetry,
+                &settings.model_info,
+                &step_context.session_telemetry,
                 SamplingOptions {
                     reasoning_effort: sess
-                        .reasoning_effort_for_request(
-                            &turn_context.initial_settings,
-                            RequestEffortUsage::Compaction,
-                        )
+                        .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
                         .await,
-                    reasoning_summary: turn_context.reasoning_summary(),
-                    service_tier: turn_context.config.service_tier.clone(),
+                    reasoning_summary: settings.reasoning_summary,
+                    service_tier: settings.service_tier.clone(),
                 },
                 responses_metadata,
                 // Rollout tracing currently models remote compaction only; local compaction streams
@@ -956,7 +951,7 @@ async fn drain_to_completed(
                     for item in std::mem::take(&mut output) {
                         sess.record_annotated_conversation_items(
                             turn_context,
-                            turn_context.model_info(),
+                            &settings.model_info,
                             vec![ResponseItemEnvelope {
                                 item,
                                 metadata: Some(CodexHarnessMetadata {
