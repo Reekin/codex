@@ -56,6 +56,14 @@ jobs:
           --upstream-ref "${{ steps.tag.outputs.upstream_tag }}"
           --baseline-dir port-baseline
           --github-output "$GITHUB_OUTPUT"
+      # Cargo caches can evict the baseline while the test shards are running.
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: planned-baseline
+          path: port-baseline
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
 
   head:
     needs: plan
@@ -102,11 +110,6 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7
-        with:
-          path: port-baseline
-          key: port-baseline-${{ needs.plan.outputs.upstream_tag }}-${{ github.run_id }}
-          restore-keys: port-baseline-${{ needs.plan.outputs.upstream_tag }}-
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: results
@@ -114,6 +117,9 @@ jobs:
         id: compare
         run: |
           set -uo pipefail
+          if [ -d results/planned-baseline ]; then
+            mv results/planned-baseline port-baseline || exit 1
+          fi
           python3 "${SCRIPTS}/validation_report.py" \
             --results results \
             --shards "${SHARDS}" \
