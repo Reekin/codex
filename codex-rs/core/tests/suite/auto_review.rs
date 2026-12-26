@@ -693,6 +693,7 @@ fn remote_model_with_auto_review_override(slug: &str, review_model: &str) -> Mod
         model_specialty: None,
         tool_mode: None,
         multi_agent_version: None,
+        input_limits: None,
         multi_agent_reasoning_effort: None,
         multi_agent_tools_in_code_mode: None,
         code_mode_all_tools_schema: None,
