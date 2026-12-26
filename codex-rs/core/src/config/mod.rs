@@ -1578,6 +1578,7 @@ pub struct TerminalResizeReflowConfig {
 impl From<&Config> for ImageGenerationSettings {
     fn from(config: &Config) -> Self {
         Self {
+            auth_independent_tools: config.features.enabled(Feature::AuthIndependentTools),
             provider: config.model_provider.clone(),
             http_client_factory: config.http_client_factory(),
             gif_enabled: config.features.image_generation_animation_enabled(),

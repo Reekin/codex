@@ -63,7 +63,8 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
         };
         let settings = &config.settings;
         let provider = &settings.provider;
-        if !provider.is_openai()
+        if !settings.auth_independent_tools
+            && !provider.is_openai()
             && !provider.requires_openai_auth
             && !provider.uses_openai_actor_authorization()
         {

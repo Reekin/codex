@@ -1084,12 +1084,8 @@ fn required_child_management_tool_names(
 }
 
 fn image_generation_available(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
-    if !turn_context
-        .config
-        .features
-        .get()
-        .enabled(Feature::ImageGeneration)
-    {
+    let features = turn_context.config.features.get();
+    if !features.enabled(Feature::ImageGeneration) {
         return false;
     }
 
@@ -1103,11 +1099,15 @@ fn image_generation_available(turn_context: &TurnContext, model_info: &ModelInfo
         return false;
     }
 
-    if !turn_context.provider.capabilities().image_generation {
+    if !model_info.input_modalities.contains(&InputModality::Image) {
         return false;
     }
 
-    if !model_info.input_modalities.contains(&InputModality::Image) {
+    if features.enabled(Feature::AuthIndependentTools) {
+        return true;
+    }
+
+    if !turn_context.provider.capabilities().image_generation {
         return false;
     }
 
