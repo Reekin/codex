@@ -1105,6 +1105,9 @@
             "file_backed_tool_audio": {
               "type": "boolean"
             },
+            "final_answer_retry": {
+              "type": "boolean"
+            },
             "gateway_setup_wizard": {
               "type": "boolean"
             },
@@ -8928,6 +8931,9 @@
           "type": "boolean"
         },
         "file_backed_tool_audio": {
+          "type": "boolean"
+        },
+        "final_answer_retry": {
           "type": "boolean"
         },
         "gateway_setup_wizard": {
