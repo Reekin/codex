@@ -2257,11 +2257,6 @@ async fn run_sampling_request(
         let mut draining_for_mailbox = false;
         let mut saw_output = false;
         let tool_cancellation = cancellation_token.child_token();
-        retry_state.prepare_stream(
-            client_session,
-            &turn_context,
-            ResponsesStreamRequest::Sampling,
-        );
         let result = try_run_sampling_request(
             &mut sampling_request,
             tool_runtime.clone(),
@@ -2269,6 +2264,7 @@ async fn run_sampling_request(
             sampling_step_context,
             Arc::clone(&turn_store),
             client_session,
+            &mut retry_state,
             &responses_metadata,
             reports,
             prompt,
@@ -3214,6 +3210,7 @@ async fn try_run_sampling_request(
     step_context: Arc<StepContext>,
     turn_store: Arc<codex_extension_api::ExtensionData>,
     client_session: &mut ModelClientSession,
+    retry_state: &mut ResponsesStreamRetryState,
     responses_metadata: &CodexResponsesMetadata,
     reports: Vec<u64>,
     prompt: Prompt,
@@ -3285,7 +3282,16 @@ async fn try_run_sampling_request(
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
     let wait_for_output = audio_recovery.wait_for_output();
-    let mut stream_request = async |prompt: Arc<Prompt>| {
+    let mut stream_request = async |prompt: Arc<Prompt>, resample: bool| {
+        if resample {
+            // Adopt the winner before reopening the same prompt with its remaining budget.
+            retry_state.record_hedge(client_session.take_hedged_retry());
+        }
+        retry_state.prepare_stream(
+            client_session,
+            &turn_context,
+            ResponsesStreamRequest::Sampling,
+        );
         let send = client_session
             .open_model_response(
                 &prompt,
@@ -3318,7 +3324,7 @@ async fn try_run_sampling_request(
             )
             .await
     };
-    let mut stream = match stream_request(prompt)
+    let mut stream = match stream_request(prompt, /*resample*/ false)
         .or_cancel(&cancellation_token)
         .await?
     {
@@ -3991,7 +3997,10 @@ async fn try_run_sampling_request(
                     }
                     pending_assessment = None;
                     includes_reasoning = step_context.settings.model_info.use_responses_lite;
-                    stream = match stream_request(prompt).or_cancel(&cancellation_token).await {
+                    stream = match stream_request(prompt, /*resample*/ true)
+                        .or_cancel(&cancellation_token)
+                        .await
+                    {
                         Ok(Ok(stream)) => stream,
                         Ok(Err(error)) => break Err(error),
                         Err(error) => break Err(error.into()),

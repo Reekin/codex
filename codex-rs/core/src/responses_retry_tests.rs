@@ -51,6 +51,23 @@ fn idle_timeout_tracks_failures_independently_of_transport_retry_budget() {
 }
 
 #[test]
+fn guardian_resampling_charges_only_started_replacements() {
+    let mut state = ResponsesStreamRetryState::default();
+    let initial = Duration::from_secs(90);
+    state.record_hedge(/*started*/ false);
+    assert_eq!(state.remaining_retries(1), 1);
+    assert_eq!(state.stream_idle_timeout(initial), initial);
+
+    state.record_hedge(/*started*/ true);
+    assert_eq!(state.remaining_retries(1), 0);
+    assert_eq!(state.stream_idle_timeout(initial), Duration::from_secs(390));
+
+    state.record_failed_attempt(/*hedged*/ false);
+    assert_eq!(state.retries, 1);
+    assert_eq!(state.stream_idle_timeout(initial), Duration::from_secs(690));
+}
+
+#[test]
 fn concurrent_replacement_consumes_one_retry_and_one_interval_step() {
     let mut state = ResponsesStreamRetryState::default();
     assert_eq!(state.remaining_retries(/*max_retries*/ 2), 2);

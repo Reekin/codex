@@ -138,13 +138,17 @@ impl ResponsesStreamRetryState {
         max_retries.saturating_sub(self.retries)
     }
 
-    /// Records a failed attempt; a started concurrent replacement also consumes one retry.
+    /// A replacement spends a retry even if the stream finishes with a provisional verdict.
+    pub(crate) fn record_hedge(&mut self, started: bool) {
+        if started {
+            self.retries = self.retries.saturating_add(1);
+            self.failed_attempts = self.failed_attempts.saturating_add(1);
+        }
+    }
+
     fn record_failed_attempt(&mut self, hedged: bool) {
-        self.retries = self.retries.saturating_add(u64::from(hedged));
-        self.failed_attempts = self
-            .failed_attempts
-            .saturating_add(1)
-            .saturating_add(u32::from(hedged));
+        self.record_hedge(hedged);
+        self.failed_attempts = self.failed_attempts.saturating_add(1);
     }
 }
 
