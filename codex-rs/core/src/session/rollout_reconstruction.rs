@@ -1,4 +1,5 @@
 use super::*;
+use crate::context::ForkedHistoryBoundary;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context_manager::is_instruction_turn_boundary;
 use codex_history::ResponseItemEnvelope;
@@ -632,8 +633,23 @@ impl ContextManager {
                         // prompt shape.
                         // TODO(ccunningham): if we drop support for None replacement_history compaction items,
                         // we can get rid of this second loop entirely and just build `history` directly in the first loop.
-                        let rebuilt =
+                        let mut rebuilt =
                             compact::build_compacted_history(&history, &compacted.message);
+                        // A forked child's opening boundary is recorded directly before the
+                        // legacy checkpoint; keep it ahead of the rebuilt inherited messages.
+                        if let Some(boundary) = history.annotated_items().last().filter(|item| {
+                            matches!(
+                                &item.item,
+                                ResponseItem::Message {
+                                    internal_chat_message_metadata_passthrough: Some(metadata),
+                                    ..
+                                } if metadata.content_item_kinds.as_ref().is_some_and(|kinds| {
+                                    kinds.iter().any(ForkedHistoryBoundary::matches_content_kind)
+                                })
+                            )
+                        }) {
+                            rebuilt.insert(0, boundary.clone());
+                        }
                         let retained_context = history.retained_context().clone();
                         history.replace_annotated(rebuilt);
                         history.restore_retained_context(Some(&retained_context));
