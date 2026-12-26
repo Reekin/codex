@@ -111,7 +111,8 @@ fn request_input_budget_preserves_text_tools_and_latest_images() {
 #[test]
 fn request_input_retry_keeps_newest_duplicate_image() {
     let image = json!({"type":"input_image","image_url":"a".repeat(1000)});
-    let original = request(json!([{"type":"message","role":"user","content":[image,image]}]));
+    let original =
+        request(json!([{"type":"message","id":"msg_pair","role":"user","content":[image,image]}]));
     let limits = Some(ModelInputLimits {
         max_request_bytes: NonZeroU64::new(serialized_json_bytes(&original).unwrap() as u64 - 1),
         ..Default::default()
@@ -126,6 +127,43 @@ fn request_input_retry_keeps_newest_duplicate_image() {
         serde_json::to_value(&retry).unwrap()["input"][0]["content"][1],
         image
     );
+    let mut suffix =
+        request(json!([{"type":"message","id":"msg_pair","role":"user","content":[image]}]));
+    let expected = suffix.clone();
+    prepare(&mut suffix, limits, &omitted, serialized_json_bytes).unwrap();
+    assert_eq!(suffix, expected);
+}
+
+#[test]
+fn omissions_follow_history_items_across_retries_and_compaction() {
+    let message = |id: &str| {
+        json!({"type":"message","id":id,"role":"user","content":[
+            {"type":"input_image","image_url":"x".repeat(1000)}
+        ]})
+    };
+    let old = message("msg_old");
+    let kept = message("msg_kept");
+    let new = message("msg_new");
+    let original = request(json!([old, kept]));
+    let size = serialized_json_bytes(&original).unwrap() as u64;
+    let omitted = OmittedImages::default();
+    let project = |mut request: ResponsesApiRequest, budget| {
+        let limits = Some(ModelInputLimits {
+            max_request_bytes: NonZeroU64::new(budget),
+            ..Default::default()
+        });
+        prepare(&mut request, limits, &omitted, serialized_json_bytes).unwrap();
+        request
+    };
+    let first = project(original.clone(), size - 1);
+    assert_ne!(first.input[0], original.input[0]);
+    assert_eq!(first.input[1], original.input[1]);
+    // Even with room to spare, a retry must not restore the older occurrence.
+    assert_eq!(project(original, size), first);
+    for window in [json!([kept]), json!([kept, new]), json!([new])] {
+        let compacted = request(window);
+        assert_eq!(project(compacted.clone(), size), compacted);
+    }
 }
 
 #[test]
@@ -337,7 +375,7 @@ fn request_input_large_history_budget_is_repeatable() {
 #[test]
 fn request_input_budget_omits_in_steps_and_keeps_earlier_omissions() {
     let image = |index: usize| {
-        json!({"type":"message","role":"user","content":[
+        json!({"type":"message","id":format!("msg_{index:04}"),"role":"user","content":[
             {"type":"input_image","image_url":format!("{index:04}{}", "x".repeat(996))}
         ]})
     };
