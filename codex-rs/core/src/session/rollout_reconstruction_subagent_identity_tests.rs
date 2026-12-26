@@ -52,14 +52,15 @@ async fn reconstruct_history_legacy_compaction_uses_typed_fork_boundary_not_word
             ],
         )
         .await;
-    assert_eq!(
-        typed.history,
-        annotated(vec![
-            renamed_boundary,
-            parent_message,
-            ContextualUserFragment::into(CompactionSummary::new("legacy summary")),
-        ])
-    );
+    // Replay moves the opening boundary ahead of the parent message while preserving
+    // both envelopes' original append sequences.
+    let mut expected = annotated(vec![
+        parent_message,
+        renamed_boundary,
+        ContextualUserFragment::into(CompactionSummary::new("legacy summary")),
+    ]);
+    expected.swap(0, 1);
+    assert_eq!(typed.history, expected);
 
     let ordinary_message =
         user_message("ordinary user text: forked parent conversation history begins");
