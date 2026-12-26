@@ -10,6 +10,9 @@ use crate::client_common::ResponseStream;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result;
+use codex_protocol::models::ContentItem;
+use codex_protocol::models::MessagePhase;
+use codex_protocol::models::ResponseInputItem;
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
@@ -187,6 +190,37 @@ async fn first_complete_response_wins_and_cancels_the_loser(
     );
     drop(stream);
     wait_cancelled(selected).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_answer_does_not_win_selection() {
+    let partial = ResponseInputItem::Message {
+        role: "assistant".into(),
+        content: vec![ContentItem::OutputText {
+            text: "still working".into(),
+            annotations: None,
+            logprobs: None,
+        }],
+        phase: Some(MessagePhase::PartialAnswer),
+    };
+    let (mut stream, _) = start(
+        delayed_stream(
+            HEDGE_AFTER + Duration::from_secs(1),
+            Ok(ResponseEvent::OutputItemDone(partial.into())),
+            CancellationToken::new(),
+        ),
+        replacement(
+            Duration::from_secs(2),
+            Ok(completed("replacement")),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+        ),
+    );
+
+    assert!(matches!(
+        stream.next().await,
+        Some(Ok(ResponseEvent::Completed { response_id, .. })) if response_id == "replacement"
+    ));
 }
 
 #[tokio::test(start_paused = true)]

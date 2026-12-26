@@ -472,7 +472,7 @@ fn is_complete(event: &ResponseEvent) -> bool {
             } => {
                 role == "assistant"
                     && !content.is_empty()
-                    && *phase != Some(MessagePhase::Commentary)
+                    && matches!(phase, None | Some(MessagePhase::FinalAnswer))
             }
             ResponseItem::AgentMessage { .. }
             | ResponseItem::LocalShellCall { .. }
