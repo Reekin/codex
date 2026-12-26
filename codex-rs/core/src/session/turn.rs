@@ -2257,6 +2257,11 @@ async fn run_sampling_request(
         let mut draining_for_mailbox = false;
         let mut saw_output = false;
         let tool_cancellation = cancellation_token.child_token();
+        retry_state.prepare_stream(
+            client_session,
+            &turn_context,
+            ResponsesStreamRequest::Sampling,
+        );
         let result = try_run_sampling_request(
             &mut sampling_request,
             tool_runtime.clone(),

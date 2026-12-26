@@ -6,7 +6,6 @@ use crate::client_common::SamplingEvent;
 use crate::client_common::SamplingOutput;
 use crate::client_common::sampling_output;
 use crate::hook_runtime::sampling::SamplingAttempt;
-use codex_api::ApiError;
 use codex_hooks::ModelRequestHookEvent;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -48,10 +47,7 @@ impl ResponseDelivery {
         }
     }
 
-    pub(super) fn would_overflow(
-        &self,
-        event: &std::result::Result<ResponseEvent, ApiError>,
-    ) -> bool {
+    pub(super) fn would_overflow<E>(&self, event: &std::result::Result<ResponseEvent, E>) -> bool {
         self.held.len() >= MAX_BUFFERED_EVENTS && event.as_ref().is_ok_and(|item| self.holds(item))
     }
 
