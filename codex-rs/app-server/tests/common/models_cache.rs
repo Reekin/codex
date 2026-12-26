@@ -67,6 +67,7 @@ fn preset_to_info(preset: &ModelPreset, priority: i32) -> ModelInfo {
         max_context_window: None,
         auto_compact_token_limit: None,
         comp_hash: None,
+        supports_remote_compaction: true,
         effective_context_window_percent: 95,
         experimental_supported_tools: Vec::new(),
         input_modalities: preset.input_modalities.clone(),
