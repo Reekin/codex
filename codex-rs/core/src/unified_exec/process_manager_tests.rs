@@ -626,7 +626,7 @@ async fn remote_terminal(
         Arc::clone(&process),
         &context,
         &["command".to_string()],
-        "command".to_string(),
+        crate::tools::sandboxing::ExecHookMetadata::shell("command"),
         environment.cwd().clone(),
         environment.selection.environment_id.clone(),
         super::super::TerminalPermissions::for_launch(
