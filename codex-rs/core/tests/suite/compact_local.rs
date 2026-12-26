@@ -6,6 +6,7 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_rollout::recall::RecallArchive;
+use core_test_support::AnswerPrompt;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -713,9 +714,9 @@ async fn earlier_turn_background_billing_preserves_current_turn_cumulative_usage
         ev_completed_with_tokens("current-turn-second", /*total_tokens*/ 100),
     ]));
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: pause.turn_id.clone(),
-            response: RequestUserInputResponse {
+        .answer_question(
+            &pause,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -723,7 +724,7 @@ async fn earlier_turn_background_billing_preserves_current_turn_cumulative_usage
                     },
                 )]),
             },
-        })
+        )
         .await?;
     complete(&test.codex).await;
     test.codex.flush_rollout().await?;

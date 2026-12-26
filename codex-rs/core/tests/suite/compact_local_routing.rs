@@ -9,6 +9,7 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use core_test_support::AnswerPrompt;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
 use core_test_support::responses::sse;
@@ -97,9 +98,9 @@ async fn mid_turn_cleanup_uses_activated_model_settings_and_keeps_pending_work()
     ]));
     responder.text("Continue with current settings.");
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -107,7 +108,7 @@ async fn mid_turn_cleanup_uses_activated_model_settings_and_keeps_pending_work()
                     },
                 )]),
             },
-        })
+        )
         .await?;
     complete(&test.codex).await;
     let bodies = responder.bodies();
