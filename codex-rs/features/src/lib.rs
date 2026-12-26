@@ -308,6 +308,8 @@ pub enum Feature {
     DeferMailboxPreemption,
     /// Allow agent messages to wake idle root sessions after a completed turn.
     WakeOnAgentMessages,
+    /// Continue parents with completed subagent results and release subagent waits on steering.
+    SubagentContinuation,
     /// Preempt responses and yield foreground code-mode observations on new user input.
     InstantInterrupt,
     /// Interrupt upstream inference when a turn is cancelled.
@@ -2060,6 +2062,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         audience: Audience::General,
         key: "wake_on_agent_messages",
         stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::SubagentContinuation,
+        audience: Audience::General,
+        key: "subagent_continuation",
+        stage: Stage::Stable,
         default_enabled: false,
     },
     FeatureSpec {

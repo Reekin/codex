@@ -18,10 +18,12 @@ use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::Weak;
 use tracing::warn;
 
 /// The result of trying to unload one exact MAv2 child runtime.
@@ -173,6 +175,8 @@ struct V2ResidencyState {
     residents: VecDeque<ThreadId>,
     // One entry per reservation. Concurrent reloads may target the same worker.
     pending: Vec<ThreadId>,
+    /// Parents whose child turns have not yet handed their results to the parent.
+    completion_parents: HashMap<ThreadId, Weak<()>>,
     limit_override: Option<usize>,
 }
 
@@ -309,6 +313,33 @@ impl V2Residency {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Shares one lease per parent across all of its outstanding child turns.
+    pub(super) fn retain_completion_parent(&self, thread_id: ThreadId) -> Arc<()> {
+        let mut state = self.state();
+        state
+            .completion_parents
+            .retain(|_, lease| lease.strong_count() > 0);
+        if let Some(lease) = state
+            .completion_parents
+            .get(&thread_id)
+            .and_then(Weak::upgrade)
+        {
+            return lease;
+        }
+        let lease = Arc::new(());
+        state
+            .completion_parents
+            .insert(thread_id, Arc::downgrade(&lease));
+        lease
+    }
+
+    pub(super) fn has_outstanding_child_completion(&self, thread_id: ThreadId) -> bool {
+        self.state()
+            .completion_parents
+            .get(&thread_id)
+            .is_some_and(|lease| lease.strong_count() > 0)
+    }
+
     async fn reserve_slot(
         self: Arc<Self>,
         manager: &Arc<ThreadManagerState>,
@@ -437,6 +468,7 @@ async fn is_unloadable(thread: &CodexThread) -> bool {
             .input_queue
             .has_trigger_turn_mailbox_items()
             .await
+        && !thread.has_pending_subagent_work().await
 }
 
 #[cfg(test)]

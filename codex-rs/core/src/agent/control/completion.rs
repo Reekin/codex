@@ -34,6 +34,9 @@ impl LocalAgentControl {
         completed_response_id: Option<String>,
         trace: &ThreadTraceContext,
     ) {
+        if version == MultiAgentVersion::V1 {
+            return self.notify_legacy_parent(outcome).await;
+        }
         let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
             parent_thread_id,
             agent_path: Some(child_agent_path),

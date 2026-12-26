@@ -3122,14 +3122,22 @@ impl Session {
             return;
         }
 
-        let notify_native_parent = turn_context.multi_agent_version.uses_v2_runtime()
-            && matches!(
+        let notify_native_parent = self
+            .services
+            .local_agent_runtime
+            .reports_legacy_result(
+                turn_context.multi_agent_version,
                 &turn_context.session_source,
-                SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                    agent_path: Some(_),
-                    ..
-                })
-            );
+            )
+            .await
+            || turn_context.multi_agent_version.uses_v2_runtime()
+                && matches!(
+                    &turn_context.session_source,
+                    SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                        agent_path: Some(_),
+                        ..
+                    })
+                );
         let reporter = self
             .outcome_reporting
             .as_ref()

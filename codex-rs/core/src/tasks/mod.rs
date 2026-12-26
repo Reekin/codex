@@ -332,6 +332,12 @@ impl Session {
             codex_extension_api::TurnStartPhase::BeforeTaskRegistration,
         )
         .await;
+        // A parent with subagent continuation stays loaded until this child turn reports.
+        let completion_parent_guard = self
+            .services
+            .local_agent_runtime
+            .retain_result_recipient(&turn_context.session_source)
+            .await;
 
         let mut active = self.active_turn.lock().await;
         // Shutdown closes registration before taking this same lock to abort active work.
@@ -432,6 +438,8 @@ impl Session {
         let storage_originator = AuthStorageOriginator::from_client_name(&turn_context.originator);
         let span_link = codex_otel::SpanLink::capture(&task_span);
         let task_future = async move {
+            // Finalization reports this child's result after RunningTask has been removed.
+            let _completion_parent_guard = completion_parent_guard;
             session
                 .run_task(ctx, task, task_input, task_cancellation_token)
                 .await;
@@ -505,7 +513,8 @@ impl Session {
     /// Starts a regular turn with the provided sub-id when pending work should wake an idle
     /// session.
     ///
-    /// Starts an idle turn for explicit follow-ups, durable sleep, or enabled message wakes.
+    /// Starts an idle turn for explicit follow-ups, durable sleep, enabled child-result
+    /// continuations after a natural turn end, or enabled message wakes.
     pub(crate) async fn maybe_start_turn_for_pending_work_with_sub_id(
         self: &Arc<Self>,
         sub_id: String,
@@ -1102,7 +1111,8 @@ impl Session {
             TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
         ) && active.as_ref().is_some_and(|turn| {
             turn.task.is_some()
-                || (self.enabled(Feature::WakeOnAgentMessages) && turn.finishing.is_none())
+                || ((self.enabled(Feature::WakeOnAgentMessages) || turn.for_subagent_result)
+                    && turn.finishing.is_none())
         }) {
             // A message wake can reserve work before registering a task. Mark
             // it interrupted too, but leave a finishing turn's status intact
