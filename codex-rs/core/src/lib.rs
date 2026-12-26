@@ -320,6 +320,9 @@ pub use exec_policy::format_exec_policy_error_with_source;
 pub use exec_policy::load_exec_policy;
 pub mod compact;
 mod compact_audio;
+mod local_compaction;
+pub use local_compaction::ToolCleanupOutcome;
+pub use local_compaction::ToolCleanupStatus;
 mod memory_usage;
 pub mod otel_init;
 

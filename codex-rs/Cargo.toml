@@ -40,6 +40,7 @@ members = [
     "connectors",
     "config",
     "config-schema",
+    "context-compaction",
     "context-fragments",
     "shell-command",
     "skills",
@@ -236,6 +237,7 @@ codex-message-board = { path = "message-board" }
 codex-message-board-mcp = { path = "message-board-mcp" }
 codex-connectors-extension = { path = "ext/connectors" }
 codex-context-fragments = { path = "context-fragments" }
+codex-context-compaction = { path = "context-compaction" }
 codex-core = { path = "core" }
 codex-core-api = { path = "core-api" }
 codex-core-plugin-common = { path = "core-plugin-common" }
