@@ -458,6 +458,8 @@ pub enum Feature {
     ExternalMigration,
     /// Enable extension-backed image generation.
     ImageGeneration,
+    /// Expose installed image generation for every model provider and login method.
+    AuthIndependentTools,
     /// Load the image generation tool definition on demand in code mode.
     DeferImageGeneration,
     /// Allow the image-generation tool to request a backend-assembled GIF.
@@ -2497,6 +2499,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "image_generation",
         stage: Stage::Stable,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::AuthIndependentTools,
+        audience: Audience::General,
+        key: "auth_independent_tools",
+        stage: Stage::Stable,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::DeferImageGeneration,

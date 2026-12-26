@@ -52,6 +52,9 @@ use wiremock::matchers::path;
 use super::analytics::mount_analytics_capture;
 use super::analytics::wait_for_analytics_event;
 
+#[path = "imagegen_auth_independent_tests.rs"]
+mod auth_independent_tests;
+
 const RESULT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 // Two one-pixel frames, red then blue, with a 200 ms frame duration.
 const ANIMATED_RESULT: &str = "R0lGODlhAQABAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAAQABAAAIBAABBAQAIfkEARQAAQAsAAAAAAEAAQCBAAD/AAAAAAAAAAAACAQAAQQEADs=";
