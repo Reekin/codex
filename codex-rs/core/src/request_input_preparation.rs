@@ -1,5 +1,6 @@
 //! A disposable model-specific projection. Only owned outbound requests are changed here.
 use codex_api::ResponsesApiRequest;
+use codex_protocol::ResponseItemId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::models::ContentItem;
@@ -14,7 +15,7 @@ use codex_utils_image::PromptImageMode;
 use codex_utils_image::PromptImageResizeLimits;
 use codex_utils_image::load_data_url_for_prompt_uncached;
 use codex_utils_string::serialized_json_bytes;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -34,7 +35,7 @@ static IMAGE_CACHE: Mutex<VecDeque<(CacheKey, Arc<str>)>> = Mutex::new(VecDeque:
 /// Images a session has omitted to fit its byte budget. They stay omitted, so later requests
 /// keep the same prefix instead of recomputing which images fit.
 #[derive(Debug, Default)]
-pub(crate) struct OmittedImages(Mutex<HashMap<[u8; 20], usize>>);
+pub(crate) struct OmittedImages(Mutex<HashSet<(ResponseItemId, usize)>>);
 
 fn prepared_image(url: &str, dimension: u32) -> Result<Arc<str>> {
     let key = (sha1_digest(url.as_bytes()), dimension);
@@ -114,19 +115,15 @@ pub(crate) fn prepare(
 ) -> Result<()> {
     let Some(limits) = limits else { return Ok(()) };
     if let Some(dimension) = limits.max_image_dimension {
-        visit_images(&mut request.input, |image| {
+        visit_images(&mut request.input, |_, image| {
             if let Image::Generated(result) = image {
-                if !result.is_empty() {
-                    let prepared = prepared_image(
-                        &format!("data:image/png;base64,{result}"),
-                        dimension.get(),
-                    )?;
-                    **result = prepared
-                        .split_once(',')
-                        .expect("prepared data URL")
-                        .1
-                        .into();
-                }
+                let prepared =
+                    prepared_image(&format!("data:image/png;base64,{result}"), dimension.get())?;
+                **result = prepared
+                    .split_once(',')
+                    .expect("prepared data URL")
+                    .1
+                    .into();
                 return Ok(());
             }
             // Remote URLs and uploaded files cannot be inspected locally. Preserve them for the
@@ -145,18 +142,12 @@ pub(crate) fn prepare(
     let limit = limit.get();
     let mut omitted = omitted.0.lock().unwrap_or_else(|error| error.into_inner());
     // Images omitted by earlier requests stay omitted, keeping the prefix the provider cached.
-    // Count occurrences so an identical later image survives a retry of the same input.
-    let mut seen = HashMap::new();
     let mut remaining = 0usize;
-    visit_images(&mut request.input, |image| {
-        if let Some(digest) = image.digest() {
-            let count = seen.entry(digest).or_insert(0usize);
-            *count += 1;
-            if *count <= omitted.get(&digest).copied().unwrap_or_default() {
-                image.omit();
-            } else {
-                remaining += 1;
-            }
+    visit_images(&mut request.input, |key, image| {
+        if key.is_some_and(|key| omitted.contains(&key)) {
+            image.omit();
+        } else {
+            remaining += 1;
         }
         Ok(())
     })?;
@@ -167,16 +158,15 @@ pub(crate) fn prepare(
     let mut removed = Vec::new();
     if bytes > limit {
         let refill = limit * REFILL_PERCENT / 100;
-        visit_images(&mut request.input, |image| {
-            let Some(digest) = image.digest() else {
-                return Ok(());
-            };
+        visit_images(&mut request.input, |key, image| {
             remaining -= 1;
             if bytes > limit || (bytes > refill && remaining > 0) {
                 let before = image.bytes()? as u64;
                 image.omit();
                 bytes = bytes - before + image.bytes()? as u64;
-                removed.push(digest);
+                if let Some(key) = key {
+                    removed.push(key);
+                }
             }
             Ok(())
         })?;
@@ -186,9 +176,7 @@ pub(crate) fn prepare(
             "Request exceeds max_request_bytes ({limit}): non-image content requires {bytes} bytes; shorten text, instructions or tools"
         )));
     }
-    for digest in removed {
-        *omitted.entry(digest).or_default() += 1;
-    }
+    omitted.extend(removed);
     Ok(())
 }
 
@@ -240,16 +228,6 @@ impl Image<'_> {
             Self::Generated(result) => serialized_json_bytes(&**result),
         }
     }
-    /// Identifies a payload that is still present; omitted payloads have none.
-    fn digest(&mut self) -> Option<[u8; 20]> {
-        if let Self::Generated(result) = self {
-            return (!result.is_empty()).then(|| sha1_digest(result.as_bytes()));
-        }
-        match self.reference()? {
-            ImageReference::Inline { image_url } => Some(sha1_digest(image_url.as_bytes())),
-            ImageReference::File { file_id } => Some(sha1_digest(file_id.as_bytes())),
-        }
-    }
     fn omit(&mut self) {
         match self {
             Self::Message(content) => {
@@ -271,26 +249,31 @@ impl Image<'_> {
 
 fn visit_images(
     input: &mut [ResponseItem],
-    mut visit: impl FnMut(&mut Image<'_>) -> Result<()>,
+    mut visit: impl FnMut(Option<(ResponseItemId, usize)>, &mut Image<'_>) -> Result<()>,
 ) -> Result<()> {
+    // History assigns stable item IDs. Count slots from the end because compaction can
+    // trim a message's prefix. Anonymous request-only items have no reusable identity.
     for item in input {
         match item {
-            ResponseItem::ImageGenerationCall { result, .. } => {
-                visit(&mut Image::Generated(result))?;
+            ResponseItem::ImageGenerationCall { id, result, .. } if !result.is_empty() => {
+                visit(id.clone().map(|id| (id, 0)), &mut Image::Generated(result))?;
             }
-            ResponseItem::Message { content, .. } => {
-                for content in content {
+            ResponseItem::Message { id, content, .. } => {
+                for (slot, content) in (0..content.len()).rev().zip(content) {
                     if matches!(content, ContentItem::InputImage { .. }) {
-                        visit(&mut Image::Message(content))?;
+                        visit(
+                            id.clone().map(|id| (id, slot)),
+                            &mut Image::Message(content),
+                        )?;
                     }
                 }
             }
-            ResponseItem::FunctionCallOutput { output, .. }
-            | ResponseItem::CustomToolCallOutput { output, .. } => {
+            ResponseItem::FunctionCallOutput { id, output, .. }
+            | ResponseItem::CustomToolCallOutput { id, output, .. } => {
                 if let Some(content) = output.content_items_mut() {
-                    for content in content {
+                    for (slot, content) in (0..content.len()).rev().zip(content) {
                         if matches!(content, FunctionCallOutputContentItem::InputImage { .. }) {
-                            visit(&mut Image::Tool(content))?;
+                            visit(id.clone().map(|id| (id, slot)), &mut Image::Tool(content))?;
                         }
                     }
                 }
