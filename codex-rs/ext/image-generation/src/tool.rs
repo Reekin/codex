@@ -119,6 +119,12 @@ struct ImagegenArgs<P = LegacyAppPathString> {
     prompt: String,
     /// Set this to create a simple looping GIF with 2–16 frames. Use {} for defaults.
     gif: Option<GifOptions>,
+    /// Image model identifier; defaults to gpt-image-2. Forwarded unchanged to the provider.
+    model: Option<String>,
+    /// Output size as WIDTHxHEIGHT or auto (default). Supported sizes depend on the provider.
+    size: Option<String>,
+    /// Image quality; defaults to auto. Supported quality levels depend on the image model.
+    quality: Option<ImageQuality>,
     /// Whether the output should have a transparent background. Defaults to false.
     #[serde(default)]
     transparent_background: bool,
@@ -191,7 +197,8 @@ impl ToolExecutor for ImageGenerationTool {
         ToolName::namespaced(IMAGE_GEN_NAMESPACE, IMAGEGEN_TOOL_NAME)
     }
 
-    /// Advertises a rewritten prompt, background choice, and optional edit references.
+    /// Advertises a rewritten prompt, image options, background choice, and optional edit
+    /// references.
     fn spec(&self) -> ToolSpec {
         imagegen_tool_spec(self.gif_enabled, self.per_environment_context)
     }
@@ -243,6 +250,9 @@ impl ImageGenerationTool {
             ImagegenArgs {
                 prompt: args.prompt,
                 gif: args.gif,
+                model: args.model,
+                size: args.size,
+                quality: args.quality,
                 transparent_background: args.transparent_background,
                 num_last_images_to_include: args.num_last_images_to_include,
                 referenced_image_paths: args
@@ -616,6 +626,12 @@ async fn request_for_call_args(
     } else {
         ImageBackground::Opaque
     };
+    let model = args
+        .model
+        .clone()
+        .unwrap_or_else(|| IMAGE_MODEL.to_string());
+    let quality = Some(args.quality.unwrap_or(ImageQuality::Auto));
+    let size = Some(args.size.clone().unwrap_or_else(|| "auto".to_string()));
     let paths = args.referenced_image_paths.as_deref().unwrap_or_default();
     let mut input_images = Vec::with_capacity(paths.len());
     let images = match (paths.is_empty(), args.num_last_images_to_include) {
@@ -625,10 +641,10 @@ async fn request_for_call_args(
                     prompt: args.prompt.clone(),
                     output: args.gif.map(ImageOutput::Gif),
                     background: Some(background),
-                    model: IMAGE_MODEL.to_string(),
+                    model,
                     n: None,
-                    quality: Some(ImageQuality::Auto),
-                    size: Some("auto".to_string()),
+                    quality,
+                    size,
                 }),
                 input_images,
             });
@@ -680,10 +696,10 @@ async fn request_for_call_args(
             prompt: args.prompt.clone(),
             output: args.gif.map(ImageOutput::Gif),
             background: Some(background),
-            model: IMAGE_MODEL.to_string(),
+            model,
             n: None,
-            quality: Some(ImageQuality::Auto),
-            size: Some("auto".to_string()),
+            quality,
+            size,
         }),
         input_images,
     })
