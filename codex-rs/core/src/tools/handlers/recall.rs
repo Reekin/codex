@@ -131,7 +131,9 @@ impl ToolExecutor<ToolInvocation> for RecallHandler {
             let mut output = FunctionToolOutput::from_text(output.to_string(), Some(true));
             output.body.extend(images.into_iter().map(|image_url| {
                 FunctionCallOutputContentItem::InputImage {
-                    image: ImageReference::Inline { image_url },
+                    image: ImageReference::Inline {
+                        image_url: image_url.into(),
+                    },
                     detail: None,
                 }
             }));

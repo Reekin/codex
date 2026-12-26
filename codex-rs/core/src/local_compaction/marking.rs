@@ -105,7 +105,7 @@ async fn launch(
     let prompt = request::private_prompt(sess, step, history, question).await;
     let metadata = sess
         .compaction_responses_metadata(
-            &context.turn,
+            step,
             CompactionTurnMetadata::new(
                 CompactionTrigger::Auto,
                 CompactionReason::ContextLimit,

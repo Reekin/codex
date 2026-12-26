@@ -145,7 +145,7 @@ pub(crate) async fn run_pipeline(
             let question = summary_request(&guidance).map_err(invalid)?;
             let compactor_context = LocalCompactionContext::from_step(compactor);
             let responses_metadata = sess
-                .compaction_responses_metadata(&compactor.turn, metadata)
+                .compaction_responses_metadata(compactor, metadata)
                 .await;
             let mut client = sess.services.model_client.new_session();
             // The whole history is the ordinary request's prefix, so it is served from the
