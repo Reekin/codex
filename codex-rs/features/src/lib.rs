@@ -1403,6 +1403,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     },
     FeatureSpec {
         id: Feature::ExecArgv,
+        audience: Audience::General,
         key: "exec_argv",
         stage: Stage::Stable,
         default_enabled: false,
