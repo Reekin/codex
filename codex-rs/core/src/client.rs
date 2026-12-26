@@ -133,6 +133,7 @@ use crate::attestation::X_OAI_ATTESTATION_HEADER;
 use crate::client_common::Prompt;
 use crate::client_common::ResponseEvent;
 use crate::client_common::ResponseStream;
+use crate::client_common::SamplingOrigin;
 use crate::client_common::SamplingStream;
 use crate::client_common::provider_allows_service_tier;
 use crate::context::BaseInstructionsFragment;
@@ -3405,7 +3406,7 @@ impl OpenedModelResponse {
             delivery,
         );
         stream.interrupt = interrupt;
-        stream.routing_affinity = routing_affinity;
+        stream.origin.routing_affinity = routing_affinity;
         if let (Some(hedge), Some(delivery)) = (self.hedge, selected_delivery) {
             return Ok(hedge.start(stream, delivery));
         }
@@ -3603,8 +3604,11 @@ where
     });
 
     SamplingStream {
-        upstream_request_id: request_id,
-        routing_affinity: None,
+        origin: SamplingOrigin {
+            upstream_request_id: request_id,
+            routing_affinity: None,
+        },
+        replacement_origin: None,
         rx_event,
         interrupt: None,
         consumer_dropped: consumer_dropped_for_stream,

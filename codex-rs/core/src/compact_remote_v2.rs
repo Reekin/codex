@@ -1094,8 +1094,8 @@ mod tests {
         }
         drop(tx_event);
         SamplingStream {
-            upstream_request_id: None,
-            routing_affinity: None,
+            origin: Default::default(),
+            replacement_origin: None,
             rx_event,
             interrupt: None,
             consumer_dropped: CancellationToken::new(),

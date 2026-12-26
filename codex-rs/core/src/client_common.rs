@@ -15,6 +15,7 @@ use futures::Stream;
 use serde_json::Value;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::task::Context;
 use std::task::Poll;
 use tokio::sync::mpsc;
@@ -231,10 +232,16 @@ impl From<Result<ResponseEvent>> for SamplingEvent {
     }
 }
 
-/// A sampling consumer receives the hook outcome with the provider event it settles.
-pub(crate) struct SamplingStream {
+#[derive(Default)]
+pub(crate) struct SamplingOrigin {
     pub(crate) upstream_request_id: Option<String>,
     pub(crate) routing_affinity: Option<codex_http_client::ChatGptRoutingAffinity>,
+}
+
+/// A sampling consumer receives the hook outcome with the provider event it settles.
+pub(crate) struct SamplingStream {
+    pub(crate) origin: SamplingOrigin,
+    pub(crate) replacement_origin: Option<Arc<OnceLock<SamplingOrigin>>>,
     pub(crate) rx_event: mpsc::Receiver<SamplingEvent>,
     pub(crate) interrupt: Option<oneshot::Sender<codex_api::ResponseInterrupt>>,
     /// Signals the mapper task that the consumer stopped polling before the
@@ -245,6 +252,14 @@ pub(crate) struct SamplingStream {
 }
 
 impl SamplingStream {
+    /// The replacement publishes its own request ID and routing pin before releasing its events.
+    pub(crate) fn origin(&self) -> &SamplingOrigin {
+        self.replacement_origin
+            .as_ref()
+            .and_then(|origin| origin.get())
+            .unwrap_or(&self.origin)
+    }
+
     /// A cancelled turn discards any queued event, including an incomplete response's usage.
     pub(crate) fn accept_for_turn(
         event: Option<SamplingEvent>,

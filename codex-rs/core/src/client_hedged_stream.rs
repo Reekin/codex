@@ -159,21 +159,23 @@ impl ModelClientSession {
 impl Hedge {
     pub(super) fn start(
         self,
-        original: SamplingStream,
+        mut original: SamplingStream,
         delivery: ResponseDelivery,
     ) -> SamplingStream {
         let (tx_event, rx_event) = mpsc::channel(RESPONSE_STREAM_CHANNEL_CAPACITY);
         let (tx_interrupt, rx_interrupt) = oneshot::channel();
         let consumer_dropped = CancellationToken::new();
+        let replacement_origin = Arc::new(OnceLock::new());
         let stream = SamplingStream {
-            upstream_request_id: original.upstream_request_id.clone(),
-            routing_affinity: original.routing_affinity.clone(),
+            origin: std::mem::take(&mut original.origin),
+            replacement_origin: Some(Arc::clone(&replacement_origin)),
             rx_event,
             interrupt: original.interrupt.is_some().then_some(tx_interrupt),
             consumer_dropped: consumer_dropped.clone(),
             settlement_started: Arc::clone(&delivery.settlement_started),
         };
         let driver = Driver {
+            replacement_origin,
             tx_event,
             delivery,
             interrupt: Some(rx_interrupt),
@@ -205,6 +207,7 @@ impl Buffered {
 }
 
 struct Driver {
+    replacement_origin: Arc<OnceLock<SamplingOrigin>>,
     tx_event: mpsc::Sender<SamplingEvent>,
     delivery: ResponseDelivery,
     interrupt: Option<oneshot::Receiver<ResponseInterrupt>>,
@@ -362,6 +365,9 @@ impl Driver {
                         .unwrap_or_else(std::sync::PoisonError::into_inner) =
                         replacement_session.take();
                     let mut winner = replacement?;
+                    let _ = self
+                        .replacement_origin
+                        .set(std::mem::take(&mut winner.stream.0.origin));
                     if let Some(interrupt) = pending_interrupt
                         && let Some(sender) = winner.stream.0.interrupt.take()
                     {

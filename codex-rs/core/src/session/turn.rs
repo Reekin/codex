@@ -3549,7 +3549,7 @@ async fn try_run_sampling_request(
                         .extension_data
                         .insert(crate::guardian::ParentResponse {
                             id: response_id.clone(),
-                            routing_affinity: stream.routing_affinity.clone(),
+                            routing_affinity: stream.origin().routing_affinity.clone(),
                         });
                     turn_context
                         .extension_data
@@ -3904,7 +3904,7 @@ async fn try_run_sampling_request(
                 let retry_prompt = resampling.finish_response(
                     end_turn,
                     token_usage.is_some(),
-                    stream.upstream_request_id.as_deref(),
+                    stream.origin().upstream_request_id.as_deref(),
                     &response_id,
                 );
                 if let Some(accepted) = pending_audio.take() {

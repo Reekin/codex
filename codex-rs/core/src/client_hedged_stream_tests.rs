@@ -28,6 +28,10 @@ fn delayed_stream(
     event: Result<ResponseEvent>,
     cancelled: CancellationToken,
 ) -> ResponseStream {
+    let upstream_request_id = match &event {
+        Ok(ResponseEvent::Completed { response_id, .. }) => Some(format!("req-{response_id}")),
+        _ => None,
+    };
     let (tx, rx_event) = mpsc::channel(4);
     let task_cancelled = cancelled.clone();
     tokio::spawn(async move {
@@ -39,9 +43,12 @@ fn delayed_stream(
         task_cancelled.cancelled().await;
     });
     ResponseStream(SamplingStream {
-        upstream_request_id: None,
+        origin: super::SamplingOrigin {
+            upstream_request_id,
+            routing_affinity: None,
+        },
+        replacement_origin: None,
         settlement_started: Default::default(),
-        routing_affinity: None,
         rx_event,
         interrupt: None,
         consumer_dropped: cancelled,
@@ -156,6 +163,10 @@ async fn first_complete_response_wins_and_cancels_the_loser(
         panic!("expected the selected response to complete");
     };
     assert_eq!(response_id, expected);
+    assert_eq!(
+        stream.0.origin().upstream_request_id,
+        Some(format!("req-{expected}"))
+    );
     let started = state.started.load(Ordering::Relaxed);
     assert_eq!(started, Duration::from_secs(original_seconds) > HEDGE_AFTER);
     assert_eq!(sent.load(Ordering::Relaxed), started);
