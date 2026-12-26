@@ -30,8 +30,8 @@ async fn interceptors_forward_before_completion_in_order_and_cancel_upstream() {
     let mut stream = intercept_stream(
         Box::pin(
             SamplingStream {
-                upstream_request_id: None,
-                routing_affinity: None,
+                origin: Default::default(),
+                replacement_origin: None,
                 rx_event,
                 interrupt: None,
                 consumer_dropped,

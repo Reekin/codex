@@ -326,6 +326,7 @@ async fn run_remote_compaction_request_v2(
             let http_executor = ResponsesHttpExecutor::new(&sess.services.model_client);
             let send = http_executor.stream_responses_http(
                 &mut turn_state,
+                /*idle_timeout*/ None,
                 auth_owner.clone(),
                 /*event_sender*/ None,
                 prompt,
@@ -364,6 +365,11 @@ async fn run_remote_compaction_request_v2(
     let interrupt_at_boundary = SamplingInterrupt::enabled(turn_context);
     loop {
         let trace = InferenceTraceContext::disabled();
+        retry_state.prepare_stream(
+            client_session,
+            turn_context,
+            ResponsesStreamRequest::RemoteCompactionV2(phase),
+        );
         let send = client_session.open_model_response(
             prompt,
             &settings.model_info,
@@ -1088,8 +1094,8 @@ mod tests {
         }
         drop(tx_event);
         SamplingStream {
-            upstream_request_id: None,
-            routing_affinity: None,
+            origin: Default::default(),
+            replacement_origin: None,
             rx_event,
             interrupt: None,
             consumer_dropped: CancellationToken::new(),

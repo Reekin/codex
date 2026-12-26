@@ -1501,6 +1501,9 @@
             "step_model_switching": {
               "type": "boolean"
             },
+            "stream_retry_timeout": {
+              "type": "boolean"
+            },
             "subagent_continuation": {
               "type": "boolean"
             },
@@ -9321,6 +9324,9 @@
           "type": "boolean"
         },
         "step_model_switching": {
+          "type": "boolean"
+        },
+        "stream_retry_timeout": {
           "type": "boolean"
         },
         "subagent_continuation": {

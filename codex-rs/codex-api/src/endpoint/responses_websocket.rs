@@ -507,6 +507,11 @@ impl ResponsesWebsocketConnection {
         }
     }
 
+    /// Update the next request's idle timeout without discarding a reusable connection.
+    pub fn set_idle_timeout(&mut self, timeout: Duration) {
+        self.idle_timeout = timeout;
+    }
+
     /// Whether the upgrade used the URL-derived Host without an explicit override.
     pub fn uses_url_host(&self) -> bool {
         self.uses_url_host

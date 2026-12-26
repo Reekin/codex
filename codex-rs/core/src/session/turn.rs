@@ -2303,6 +2303,11 @@ async fn run_sampling_request(
         let mut draining_for_mailbox = false;
         let mut saw_output = false;
         let tool_cancellation = cancellation_token.child_token();
+        retry_state.prepare_stream(
+            client_session,
+            &turn_context,
+            ResponsesStreamRequest::Sampling,
+        );
         let result = try_run_sampling_request(
             &mut sampling_request,
             tool_runtime.clone(),
@@ -3590,7 +3595,7 @@ async fn try_run_sampling_request(
                         .extension_data
                         .insert(crate::guardian::ParentResponse {
                             id: response_id.clone(),
-                            routing_affinity: stream.routing_affinity.clone(),
+                            routing_affinity: stream.origin().routing_affinity.clone(),
                         });
                     turn_context
                         .extension_data
@@ -3945,7 +3950,7 @@ async fn try_run_sampling_request(
                 let retry_prompt = resampling.finish_response(
                     end_turn,
                     token_usage.is_some(),
-                    stream.upstream_request_id.as_deref(),
+                    stream.origin().upstream_request_id.as_deref(),
                     &response_id,
                 );
                 if let Some(accepted) = pending_audio.take() {

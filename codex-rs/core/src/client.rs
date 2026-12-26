@@ -133,6 +133,7 @@ use crate::attestation::X_OAI_ATTESTATION_HEADER;
 use crate::client_common::Prompt;
 use crate::client_common::ResponseEvent;
 use crate::client_common::ResponseStream;
+use crate::client_common::SamplingOrigin;
 use crate::client_common::SamplingStream;
 use crate::client_common::provider_allows_service_tier;
 use crate::context::BaseInstructionsFragment;
@@ -393,6 +394,9 @@ pub struct ModelClient {
     required_cyber_access_programs: Option<Arc<cyber_access_program::RequiredCyberAccessPrograms>>,
 }
 
+#[path = "client_hedged_stream.rs"]
+mod hedged_stream;
+
 /// A turn-scoped streaming session created from a [`ModelClient`].
 ///
 /// The session establishes a Responses WebSocket connection lazily and reuses it across multiple
@@ -408,6 +412,9 @@ pub struct ModelClient {
 /// the previous turn's sticky-routing token into the next turn, which violates the client/server
 /// contract and can cause routing bugs.
 pub struct ModelClientSession {
+    stream_retry: Option<(Duration, bool)>,
+    hedge: Option<Arc<hedged_stream::HedgeState>>,
+    cache_websocket_on_drop: bool,
     client: ModelClient,
     websocket_session: WebsocketSession,
     /// Startup keeps the generation it checked out. Only a real request can adopt a newer one.
@@ -907,6 +914,9 @@ impl ModelClient {
             websocket_session.auth_owner = auth_owner;
         }
         ModelClientSession {
+            stream_retry: None,
+            hedge: None,
+            cache_websocket_on_drop: true,
             client: self.clone(),
             turn_state: ResponsesTurnState::new(
                 websocket_session.auth_owner.clone(),
@@ -1897,6 +1907,10 @@ impl ModelClient {
 
 impl Drop for ModelClientSession {
     fn drop(&mut self) {
+        if !self.cache_websocket_on_drop {
+            return;
+        }
+        self.take_hedged_retry();
         let mut state = self.client.websocket_state();
         if state.is_current(self.websocket_generation) {
             state.cached = std::mem::take(&mut self.websocket_session);
@@ -1911,6 +1925,7 @@ impl ModelClientSession {
 
     /// Keep the connection and routing state while forcing the next request to send full input.
     pub(crate) fn discard_websocket_continuation(&mut self, reason: &'static str) {
+        self.take_hedged_retry();
         self.websocket_session.last_response_rx = None;
         self.websocket_session.continuation_reset_reason = Some(reason);
     }
@@ -2301,6 +2316,7 @@ impl ResponsesHttpExecutor<'_> {
     pub(crate) async fn stream_responses_http(
         &self,
         turn_state: &mut ResponsesTurnState,
+        idle_timeout: Option<Duration>,
         expected_auth_owner: Option<AuthOwner>,
         event_sender: Option<&Sender<ProtocolEvent>>,
         prompt: &Arc<Prompt>,
@@ -2317,10 +2333,13 @@ impl ResponsesHttpExecutor<'_> {
         let mut provider_auth_recovery_attempted = false;
         let mut pending_retry = PendingUnauthorizedRetry::default();
         loop {
-            let client_setup = self
+            let mut client_setup = self
                 .client
                 .current_client_setup(ClientRouting::Workspace)
                 .await?;
+            if let Some(timeout) = idle_timeout {
+                client_setup.api_provider.stream_idle_timeout = timeout;
+            }
             if expected_auth_owner.as_ref().is_some_and(|owner| {
                 Some(owner) != client_setup.auth_owner.as_ref() || !owner.is_current()
             }) {
@@ -2487,6 +2506,7 @@ impl ResponsesHttpExecutor<'_> {
             match stream_result {
                 Ok(stream) => {
                     return Ok(OpenedModelResponse {
+                        hedge: None,
                         stream,
                         wait_for_output: false,
                         telemetry: request_session_telemetry,
@@ -2565,6 +2585,7 @@ impl ModelClientSession {
         sampling: SamplingOptions,
         responses_metadata: &CodexResponsesMetadata,
         warmup: bool,
+        idle_timeout: Option<Duration>,
         request_trace: Option<W3cTraceContext>,
         inference_trace: &InferenceTraceContext,
     ) -> Result<WebsocketStreamOutcome> {
@@ -2880,8 +2901,9 @@ impl ModelClientSession {
             let warmup_request =
                 previous_response_id_from_untraced_warmup.then(|| Arc::clone(&request));
 
+            let connection_reused = self.websocket_session.connection_reused();
             let websocket_connection =
-                self.websocket_session.connection.as_ref().ok_or_else(|| {
+                self.websocket_session.connection.as_mut().ok_or_else(|| {
                     self.client.state.provider.map_api_error(ApiError::Stream(
                         "websocket connection is unavailable".to_string(),
                     ))
@@ -2907,6 +2929,9 @@ impl ModelClientSession {
             } else {
                 result_body_destination
             };
+            websocket_connection.set_idle_timeout(
+                idle_timeout.unwrap_or_else(|| provider.info().stream_idle_timeout()),
+            );
             let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
             let mut tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
@@ -2923,7 +2948,7 @@ impl ModelClientSession {
             let stream_result = websocket_connection
                 .stream_request_with_observer(
                     ws_request,
-                    self.websocket_session.connection_reused(),
+                    connection_reused,
                     Some(Arc::clone(&self.turn_state.token)),
                     |wire| {
                         inference_trace_attempt.record_started(
@@ -2973,6 +2998,7 @@ impl ModelClientSession {
             })?;
             let (last_response_tx, last_response_rx) = oneshot::channel();
             let stream = OpenedModelResponse {
+                hedge: None,
                 stream: stream_result,
                 wait_for_output: false,
                 telemetry: request_session_telemetry,
@@ -3064,6 +3090,7 @@ impl ModelClientSession {
                 },
                 responses_metadata,
                 /*warmup*/ true,
+                /*idle_timeout*/ None,
                 current_span_w3c_trace_context(),
                 &disabled_trace,
             )
@@ -3126,7 +3153,8 @@ impl ModelClientSession {
         .into_raw_stream()
     }
 
-    pub(crate) async fn open_model_response(
+    #[allow(clippy::too_many_arguments)]
+    async fn open_once(
         &mut self,
         prompt: &Arc<Prompt>,
         model_info: &ModelInfo,
@@ -3134,6 +3162,7 @@ impl ModelClientSession {
         sampling: SamplingOptions,
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
+        idle_timeout: Option<Duration>,
     ) -> Result<OpenedModelResponse> {
         let wire_api = self.client.state.provider.info().wire_api;
         match wire_api {
@@ -3152,6 +3181,7 @@ impl ModelClientSession {
                             sampling.clone(),
                             responses_metadata,
                             /*warmup*/ false,
+                            idle_timeout,
                             request_trace,
                             inference_trace,
                         )
@@ -3165,6 +3195,7 @@ impl ModelClientSession {
                 ResponsesHttpExecutor::new(&self.client)
                     .stream_responses_http(
                         &mut self.turn_state,
+                        idle_timeout,
                         /*expected_auth_owner*/ None,
                         self.client.event_sender.as_ref(),
                         prompt,
@@ -3359,6 +3390,7 @@ const STREAM_DROPPED_REASON: &str = "response stream dropped before provider ter
 /// The transport has opened the provider stream. Its caller now chooses whether
 /// a synchronous post-hook must finish before Core can use the response.
 pub(crate) struct OpenedModelResponse {
+    hedge: Option<hedged_stream::Hedge>,
     stream: codex_api::ResponseStream,
     /// Defer provisional events until this attempt has output to publish.
     pub(crate) wait_for_output: bool,
@@ -3384,7 +3416,9 @@ impl OpenedModelResponse {
         sampling_turn: Option<Arc<TurnContext>>,
         settlement: Option<(Arc<crate::session::session::Session>, Arc<TurnContext>)>,
     ) -> Result<SamplingStream> {
-        let delivery = ResponseDelivery::new(attempt, settlement, self.wait_for_output);
+        let mut delivery = ResponseDelivery::new(attempt, settlement, self.wait_for_output);
+        // Map each candidate independently, but run hooks and settlement only once, after selection.
+        let selected_delivery = self.hedge.as_ref().map(|_| std::mem::take(&mut delivery));
         let routing_affinity = self.stream.routing_affinity.take();
         let request_id = self.stream.upstream_request_id.take();
         let interrupt = self.stream.interrupt.take();
@@ -3428,7 +3462,10 @@ impl OpenedModelResponse {
             delivery,
         );
         stream.interrupt = interrupt;
-        stream.routing_affinity = routing_affinity;
+        stream.origin.routing_affinity = routing_affinity;
+        if let (Some(hedge), Some(delivery)) = (self.hedge, selected_delivery) {
+            return Ok(hedge.start(stream, delivery));
+        }
         Ok(stream)
     }
 }
@@ -3623,8 +3660,11 @@ where
     });
 
     SamplingStream {
-        upstream_request_id: request_id,
-        routing_affinity: None,
+        origin: SamplingOrigin {
+            upstream_request_id: request_id,
+            routing_affinity: None,
+        },
+        replacement_origin: None,
         rx_event,
         interrupt: None,
         consumer_dropped: consumer_dropped_for_stream,
