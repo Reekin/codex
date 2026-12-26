@@ -316,8 +316,9 @@ async fn automatic_compaction_follows_the_active_model_across_a_switch() -> Resu
             configure(config);
             config.model_catalog = Some(ModelsResponse {
                 models: vec![
-                    model("previous-model", false, "previous-hash"),
-                    model("local-model", false, "local-hash"),
+                    // A hash change would compact on the previous model before the limit check.
+                    model("previous-model", false, "shared"),
+                    model("local-model", false, "shared"),
                 ],
             });
             let _ = config.features.enable(Feature::RemoteCompactionV2);
