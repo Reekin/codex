@@ -91,7 +91,7 @@ pub(crate) async fn run_pipeline(
         .conversation_history_snapshot()
         .user_message_revision();
     staged.retain_current(&source);
-    let (budget, scale) = budget(sess, &context).await;
+    let (budget, scale, retains_prior_reasoning) = budget(sess, &context).await;
     let hard_limit = to_estimate(
         sess.local_compaction_hard_limit(&context.turn, &context.settings.model_info)
             .await,
@@ -104,7 +104,11 @@ pub(crate) async fn run_pipeline(
         .saturating_sub(1);
     let mut applied = staged.apply(&source).map_err(invalid)?;
     let costs: Vec<_> = applied.iter().map(|item| item_tokens(&item.item)).collect();
-    let mut dropped = dropped_reasoning(&applied, reasoning_budget(&context, budget), &costs);
+    let mut dropped = dropped_reasoning(
+        &applied,
+        reasoning_budget(retains_prior_reasoning, budget),
+        &costs,
+    );
     for (item, dropped) in applied.iter_mut().zip(&mut dropped) {
         if matches!(item.item, ResponseItem::AdditionalTools { .. })
             || remove_parts(&mut item.item, &fresh_kinds) == Removal::All

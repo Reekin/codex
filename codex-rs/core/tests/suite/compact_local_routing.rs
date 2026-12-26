@@ -37,7 +37,7 @@ async fn mid_turn_cleanup_uses_activated_model_settings_and_keeps_pending_work()
         .with_auth(CodexAuth::from_api_key("test-key"))
         .with_model("remote-model")
         .with_config(|config| {
-            configure_budgets(config);
+            configure(config);
             config.local_compaction.compact_target_percent = 15;
             let mut next = model("local-model", false, "shared");
             next.default_reasoning_summary =
@@ -139,7 +139,7 @@ async fn mid_turn_cleanup_uses_activated_model_settings_and_keeps_pending_work()
     Ok(())
 }
 
-fn model(slug: &str, remote: bool, hash: &str) -> ModelInfo {
+fn model(slug: &str, _remote: bool, hash: &str) -> ModelInfo {
     let mut model = bundled_models_response()
         .unwrap()
         .models
@@ -148,7 +148,6 @@ fn model(slug: &str, remote: bool, hash: &str) -> ModelInfo {
         .unwrap();
     model.slug = slug.to_string();
     model.display_name = slug.to_string();
-    model.supports_remote_compaction = remote;
     model.comp_hash = Some(hash.to_string());
     model
 }
@@ -161,7 +160,6 @@ fn remote_response() -> String {
 }
 
 #[test_case::test_case(true, true; "native remote default")]
-#[test_case::test_case(true, false; "model lacks remote capability")]
 #[test_case::test_case(false, true; "provider lacks remote capability")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_and_model_capability_select_the_compaction_route(
@@ -249,7 +247,7 @@ async fn model_switch_uses_active_capability_and_preserves_selected_reasoning() 
         .with_auth(CodexAuth::from_api_key("test-key"))
         .with_model("remote-model")
         .with_config(|config| {
-            configure_budgets(config);
+            configure(config);
             let mut next = model("local-model", false, "local-hash");
             next.default_reasoning_summary =
                 codex_protocol::config_types::ReasoningSummary::Detailed;
@@ -312,12 +310,12 @@ async fn automatic_compaction_follows_the_active_model_across_a_switch() -> Resu
     let responder = LocalModel::mount(&server).await;
     let test = test_codex()
         .with_auth(CodexAuth::from_api_key("test-key"))
-        .with_model("remote-model")
+        .with_model("previous-model")
         .with_config(|config| {
-            configure_budgets(config);
+            configure(config);
             config.model_catalog = Some(ModelsResponse {
                 models: vec![
-                    model("remote-model", true, "remote-hash"),
+                    model("previous-model", false, "previous-hash"),
                     model("local-model", false, "local-hash"),
                 ],
             });
@@ -325,7 +323,7 @@ async fn automatic_compaction_follows_the_active_model_across_a_switch() -> Resu
         })
         .build_with_auto_env(&server)
         .await?;
-    // Each reply reports usage past the configured automatic limit, so the next turn compacts
+    // The second reply reports usage past the configured automatic limit, so the next turn compacts
     // before sampling. Pre-turn compaction runs before the new input is recorded, so on the
     // local route the latest reply belongs to the current turn and stays verbatim. It outgrows
     // the kept-window share, so the earlier turn is summarized, yet stays well inside the hard
@@ -336,13 +334,11 @@ async fn automatic_compaction_follows_the_active_model_across_a_switch() -> Resu
             ev_completed_with_tokens(id, /*total_tokens*/ 96_000),
         ])
     };
-    responder.reply(over_limit_reply("before-remote"));
+    responder.text("Earlier constraints recorded.");
     test.submit_text_turn("Keep the offline-only constraint.")
         .await?;
-    responder.reply(remote_response());
-    responder.reply(over_limit_reply("after-remote"));
-    test.submit_text_turn("Continue after remote compaction.")
-        .await?;
+    responder.reply(over_limit_reply("before-switch"));
+    test.submit_text_turn("Continue before the switch.").await?;
     submit_thread_settings(
         &test.codex,
         ThreadSettingsOverrides {
@@ -357,26 +353,19 @@ async fn automatic_compaction_follows_the_active_model_across_a_switch() -> Resu
 
     let bodies = responder.bodies();
     let trigger = json!({"type":"compaction_trigger"});
-    assert_eq!(bodies.len(), 5);
-    assert_eq!(bodies[0]["model"], "remote-model");
-    assert_eq!(bodies[1]["model"], "remote-model");
-    assert_eq!(
-        bodies[1]["input"].as_array().unwrap().last(),
-        Some(&trigger)
-    );
-    assert!(analysis_payload(&bodies[1], SUMMARIZE).is_none());
-    assert_eq!(bodies[2]["model"], "remote-model");
-    assert!(bodies[2].to_string().contains("remote-original-protocol"));
-    assert_eq!(bodies[3]["model"], "local-model");
-    assert!(analysis_payload(&bodies[3], SUMMARIZE).is_some());
+    assert_eq!(bodies.len(), 4);
+    assert_eq!(bodies[0]["model"], "previous-model");
+    assert_eq!(bodies[1]["model"], "previous-model");
+    assert_eq!(bodies[2]["model"], "local-model");
+    assert!(analysis_payload(&bodies[2], SUMMARIZE).is_some());
     assert_ne!(
-        bodies[3]["input"].as_array().unwrap().last(),
+        bodies[2]["input"].as_array().unwrap().last(),
         Some(&trigger)
     );
-    assert_eq!(bodies[4]["model"], "local-model");
-    assert!(bodies[4].to_string().contains(LEDGER));
+    assert_eq!(bodies[3]["model"], "local-model");
+    assert!(bodies[3].to_string().contains(LEDGER));
     assert!(
-        bodies[4]
+        bodies[3]
             .to_string()
             .contains("Continue on the local model.")
     );

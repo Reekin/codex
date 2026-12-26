@@ -164,10 +164,9 @@ pub(crate) fn uses_local_route(turn: &TurnContext, model_info: &ModelInfo) -> bo
 /// [`uses_local_route`] for a provider's compaction support, where no turn exists yet.
 pub(crate) fn is_local_route(
     provider_support: RemoteCompactionSupport,
-    model_info: &ModelInfo,
+    _model_info: &ModelInfo,
 ) -> bool {
-    crate::compaction_policy::remote_compaction_support(provider_support, model_info)
-        == RemoteCompactionSupport::Unsupported
+    provider_support == RemoteCompactionSupport::Unsupported
 }
 
 /// Whether history holds locally compacted records whose originals recall can read.
@@ -278,16 +277,12 @@ async fn install_marks(
     let history = sess.clone_history().await;
     let source = history.annotated_items();
     state.staged.retain_current(source);
-    let (budget, _) = budget(sess, context).await;
-    let before_tokens = visible_tokens(
-        source,
-        context.model_info().retains_prior_reasoning,
-        item_tokens,
-    );
+    let (budget, _, retains_prior_reasoning) = budget(sess, context).await;
+    let before_tokens = visible_tokens(source, retains_prior_reasoning, item_tokens);
     let replacement = cleaned(
         &state.staged,
         source,
-        reasoning_budget(context, budget),
+        reasoning_budget(retains_prior_reasoning, budget),
         item_tokens,
     )
     .map_err(invalid)?;
@@ -327,7 +322,8 @@ const CLEANUP_MESSAGE: &str =
 /// Local estimates (about 4 bytes per token) run well below provider counts for code-heavy
 /// history, while the window and the hard limit are provider counts. Converting those two to
 /// estimate units keeps every comparison in one unit.
-async fn budget(sess: &Session, context: &LocalCompactionContext) -> (Budget, f64) {
+async fn budget(sess: &Session, context: &LocalCompactionContext) -> (Budget, f64, bool) {
+    let retains_prior_reasoning = sess.last_sampling_cot_removed().await != Some(true);
     let config = &context.turn.config.local_compaction;
     let model = context.model_info();
     let window_tokens = model
@@ -341,7 +337,7 @@ async fn budget(sess: &Session, context: &LocalCompactionContext) -> (Budget, f6
     // to raw estimates.
     let estimated = visible_tokens(
         sess.clone_history().await.annotated_items(),
-        model.retains_prior_reasoning,
+        retains_prior_reasoning,
         item_tokens,
     )
     .saturating_add(fixed_tokens);
@@ -358,13 +354,13 @@ async fn budget(sess: &Session, context: &LocalCompactionContext) -> (Budget, f6
         compact_target_percent: usize::from(config.compact_target_percent),
         keep_reasoning_percent: usize::from(config.keep_reasoning_percent),
     };
-    (budget, scale)
+    (budget, scale, retains_prior_reasoning)
 }
 
 /// Earlier turns' reasoning that cleanup keeps. Models that drop it themselves are sent none
 /// of it, so removing it locally changes nothing they see.
-fn reasoning_budget(context: &LocalCompactionContext, budget: Budget) -> usize {
-    if context.model_info().retains_prior_reasoning {
+fn reasoning_budget(retains_prior_reasoning: bool, budget: Budget) -> usize {
+    if retains_prior_reasoning {
         budget.reasoning_tokens()
     } else {
         0

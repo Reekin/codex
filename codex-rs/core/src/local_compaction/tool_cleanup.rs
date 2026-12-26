@@ -74,7 +74,7 @@ pub(crate) async fn apply_tool_cleanup(sess: &Arc<Session>) -> CodexResult<ToolC
     let mut state = prepared_state(sess, &context).await;
     let result = async {
         // Measured before cleanup replaces the provider-reported usage with an estimate.
-        let (_, scale) = budget(sess, &context).await;
+        let (_, scale, _) = budget(sess, &context).await;
         let released_tokens =
             install_marks(sess, &context, &mut state, CleanupTrigger::Manual).await?;
         Ok(ToolCleanupOutcome {
@@ -96,20 +96,16 @@ async fn status(
     let source = history.annotated_items();
     state.staged.retain_current(source);
     // Reported in provider tokens, the same unit as context usage.
-    let (budget, scale) = budget(sess, context).await;
+    let (budget, scale, retains_prior_reasoning) = budget(sess, context).await;
     let retained = cleaned(
         &state.staged,
         source,
-        reasoning_budget(context, budget),
+        reasoning_budget(retains_prior_reasoning, budget),
         item_tokens,
     )
     .map_err(invalid)?;
-    let pending_savings_tokens = visible_tokens(
-        source,
-        context.settings.model_info.retains_prior_reasoning,
-        item_tokens,
-    )
-    .saturating_sub(history_tokens(&retained));
+    let pending_savings_tokens = visible_tokens(source, retains_prior_reasoning, item_tokens)
+        .saturating_sub(history_tokens(&retained));
     Ok(ToolCleanupStatus {
         marking: state.background.is_some(),
         pending_savings_tokens: to_reported(pending_savings_tokens, scale),

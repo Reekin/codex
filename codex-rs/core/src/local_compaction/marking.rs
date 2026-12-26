@@ -58,7 +58,7 @@ async fn launch(
     {
         return Ok(());
     }
-    let (budget, _) = budget(sess, &context).await;
+    let (budget, _, _) = budget(sess, &context).await;
     let history = sess.clone_history().await;
     let source = history.annotated_items().to_vec();
     state.staged.retain_current(&source);

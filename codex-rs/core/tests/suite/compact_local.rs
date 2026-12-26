@@ -580,7 +580,10 @@ async fn background_marking_overlaps_new_user_turn_and_keeps_one_job() -> Result
         background.model_context_window,
         foreground.model_context_window
     );
-    assert_eq!(background.context_usage, foreground.context_usage);
+    assert_eq!(
+        background.last_usage_includes_reasoning,
+        foreground.last_usage_includes_reasoning
+    );
     finish_marking(&test, &model, /*expected_batches*/ 1).await?;
     let bodies = model.bodies();
     assert!(
