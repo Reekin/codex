@@ -2072,3 +2072,6 @@ async fn hangup_input_replays_once_and_does_not_create_a_rollback_boundary() {
         vec![&turn_a, &tail.item]
     );
 }
+
+#[path = "rollout_reconstruction_subagent_identity_tests.rs"]
+mod subagent_identity;

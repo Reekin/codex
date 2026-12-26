@@ -4810,6 +4810,9 @@ async fn build_agent_spawn_config_uses_captured_step_settings_and_turn_context_v
     assert_eq!(config, expected);
 }
 
+#[path = "multi_agents_subagent_identity_tests.rs"]
+mod subagent_identity;
+
 #[tokio::test]
 async fn child_agents_inherit_thread_routing_when_parent_overrides_it_for_one_turn() {
     let home = tempfile::tempdir().expect("create test home");
