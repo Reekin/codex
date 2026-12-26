@@ -7192,6 +7192,43 @@ class TurnStartedThreadTimelineEntry(BaseModel):
     type: Annotated[Literal["turnStarted"], Field(title="TurnStartedThreadTimelineEntryType")]
 
 
+class ThreadToolCleanupApplyParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    thread_id: Annotated[str, Field(alias="threadId")]
+
+
+class ThreadToolCleanupReadParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    thread_id: Annotated[str, Field(alias="threadId")]
+
+
+class ThreadToolCleanupStatus(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    marking: Annotated[
+        bool, Field(description="Whether a background marking request is in flight.")
+    ]
+    pending_savings_tokens: Annotated[
+        int,
+        Field(
+            alias="pendingSavingsTokens",
+            description="Estimated context tokens released by applying every current validated mark.",
+        ),
+    ]
+    required_savings_tokens: Annotated[
+        int,
+        Field(
+            alias="requiredSavingsTokens",
+            description="Release required before automatic cleanup applies the marks.",
+        ),
+    ]
+
+
 class LifecycleThreadTurnAgentActivity(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -8442,6 +8479,28 @@ class ThreadItemsListRequest(BaseModel):
     id: RequestId
     method: Annotated[Literal["thread/items/list"], Field(title="Thread/items/listRequestMethod")]
     params: ThreadItemsListParams
+
+
+class ThreadToolCleanupReadRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[
+        Literal["thread/toolCleanup/read"], Field(title="Thread/toolCleanup/readRequestMethod")
+    ]
+    params: ThreadToolCleanupReadParams
+
+
+class ThreadToolCleanupApplyRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[
+        Literal["thread/toolCleanup/apply"], Field(title="Thread/toolCleanup/applyRequestMethod")
+    ]
+    params: ThreadToolCleanupApplyParams
 
 
 class ThreadInjectItemsRequest(BaseModel):
@@ -12329,6 +12388,27 @@ class ThreadTokenUsageUpdatedNotification(BaseModel):
     turn_id: Annotated[str, Field(alias="turnId")]
 
 
+class ThreadToolCleanupApplyResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    released_tokens: Annotated[
+        int,
+        Field(
+            alias="releasedTokens",
+            description="Estimated context tokens released; zero when no mark could shorten the history.",
+        ),
+    ]
+    status: ThreadToolCleanupStatus
+
+
+class ThreadToolCleanupReadResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    status: ThreadToolCleanupStatus
+
+
 class ThreadTurnMetadataExternalResource(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -15114,6 +15194,8 @@ class ClientRequest(
         | ThreadReadRequest
         | ThreadTurnsListRequest
         | ThreadItemsListRequest
+        | ThreadToolCleanupReadRequest
+        | ThreadToolCleanupApplyRequest
         | ThreadInjectItemsRequest
         | SkillsListRequest
         | SkillsExtraRootsSetRequest
@@ -15228,6 +15310,8 @@ class ClientRequest(
         | ThreadReadRequest
         | ThreadTurnsListRequest
         | ThreadItemsListRequest
+        | ThreadToolCleanupReadRequest
+        | ThreadToolCleanupApplyRequest
         | ThreadInjectItemsRequest
         | SkillsListRequest
         | SkillsExtraRootsSetRequest

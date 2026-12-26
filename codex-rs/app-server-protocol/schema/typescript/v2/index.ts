@@ -677,6 +677,11 @@ export type { ThreadStatusChangedNotification } from "./ThreadStatusChangedNotif
 export type { ThreadTimelineEntry } from "./ThreadTimelineEntry";
 export type { ThreadTokenUsage } from "./ThreadTokenUsage";
 export type { ThreadTokenUsageUpdatedNotification } from "./ThreadTokenUsageUpdatedNotification";
+export type { ThreadToolCleanupApplyParams } from "./ThreadToolCleanupApplyParams";
+export type { ThreadToolCleanupApplyResponse } from "./ThreadToolCleanupApplyResponse";
+export type { ThreadToolCleanupReadParams } from "./ThreadToolCleanupReadParams";
+export type { ThreadToolCleanupReadResponse } from "./ThreadToolCleanupReadResponse";
+export type { ThreadToolCleanupStatus } from "./ThreadToolCleanupStatus";
 export type { ThreadTurnAgentActivity } from "./ThreadTurnAgentActivity";
 export type { ThreadTurnMetadataAgent } from "./ThreadTurnMetadataAgent";
 export type { ThreadTurnMetadataAttachment } from "./ThreadTurnMetadataAttachment";
