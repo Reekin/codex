@@ -3087,6 +3087,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     },
     FeatureSpec {
         id: Feature::StreamRetryTimeout,
+        audience: Audience::General,
         key: "stream_retry_timeout",
         stage: Stage::Stable,
         default_enabled: false,
