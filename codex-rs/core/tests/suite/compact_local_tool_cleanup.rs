@@ -36,6 +36,65 @@ fn classifier_requests(model: &LocalModel) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_off_preserves_tools_history_and_sampling() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let model = LocalModel::mount(&server).await;
+    let test = test_codex()
+        .with_config(|config| {
+            config.model_provider.name = "Local compaction fixture".to_string();
+            config.model_context_window = Some(100_000);
+            config.local_compaction.mark_after_tokens_percent = 1;
+            let _ = config
+                .features
+                .disable(codex_features::Feature::EnableRequestCompression);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    model.reply(tool_turn());
+    model.text("Evidence received.");
+    test.submit_text_turn("Collect evidence.").await?;
+    model.text("Continue.");
+    test.submit_text_turn("Carry this forward.").await?;
+
+    let empty = ToolCleanupStatus {
+        marking: false,
+        pending_savings_tokens: 0,
+        required_savings_tokens: 0,
+    };
+    assert_eq!(test.codex.tool_cleanup_status().await?, empty);
+    assert_eq!(
+        test.codex.apply_tool_cleanup().await?,
+        ToolCleanupOutcome {
+            released_tokens: 0,
+            status: empty,
+        }
+    );
+    model.text("Original evidence retained.");
+    test.submit_text_turn("Inspect original evidence.").await?;
+    let requests = model.bodies();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request["tools"].to_string().contains("recall_read_item"))
+    );
+    let evidence = |body: &Value| {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| {
+                item["type"] == "function_call_output" && item["call_id"] == "original-shorten"
+            })
+            .expect("original result")
+            .clone()
+    };
+    assert_eq!(evidence(&requests[1]), evidence(&requests[3]));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn many_small_outputs_are_marked_in_one_batch() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
