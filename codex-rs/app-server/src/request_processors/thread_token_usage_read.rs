@@ -64,7 +64,7 @@ fn turn_token_usages(rollout_items: &[RolloutItem]) -> Vec<TurnTokenUsage> {
         if let Some(turn_id) = builder.active_turn_id() {
             last_turn_id = Some(turn_id.to_string());
         }
-        let RolloutItem::EventMsg(EventMsg::TokenCount(event)) = item else {
+        let Some(EventMsg::TokenCount(event)) = item.event_msg() else {
             continue;
         };
         let (Some(info), Some(turn_id)) = (event.info.as_ref(), last_turn_id.as_ref()) else {
