@@ -17,6 +17,7 @@ use crate::compact_remote_v2::CompactionFallback;
 use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_remote_auto_compact_task_v2;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
+use crate::context::FinalAnswerRetry;
 use crate::context::UserVerificationNotice;
 use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
@@ -59,6 +60,7 @@ use crate::session::turn_recording::turn_input_has_uploaded_audio_file;
 use crate::session::turn_recording::unsupported_uploaded_audio_error;
 use crate::skills::emit_explicit_skill_invocations;
 use crate::stream_events_utils::AssistantText;
+use crate::stream_events_utils::FinalAnswerObservation;
 use crate::stream_events_utils::HandleOutputCtx;
 use crate::stream_events_utils::TurnItemContributorPolicy;
 use crate::stream_events_utils::finalize_non_tool_response_item;
@@ -553,6 +555,7 @@ pub(crate) async fn run_turn(
     drop(input);
 
     let mut last_agent_message: Option<String> = None;
+    let mut final_answer_retry_used = false;
     let mut work = TurnWork::new(
         &sess.services.budget_policy,
         sess.thread_id(),
@@ -758,6 +761,7 @@ pub(crate) async fn run_turn(
                 let AssistantMessages {
                     final_answer,
                     trailing_commentary,
+                    observation,
                 } = sampling_request_last_agent_message;
                 // Self-stop skips the follow-up that would normally replace progress with an answer.
                 let trailing_commentary = trailing_commentary.filter(|_| !worker_self_stop);
@@ -952,6 +956,25 @@ pub(crate) async fn run_turn(
                 }
 
                 if !needs_follow_up {
+                    if !worker_self_stop
+                        && !final_answer_retry_used
+                        && turn_context
+                            .config
+                            .features
+                            .enabled(Feature::FinalAnswerRetry)
+                        && turn_context.mode() == ModeKind::Default
+                        && observation.lacks_visible_final_answer()
+                    {
+                        final_answer_retry_used = true;
+                        let retry_prompt = ContextualUserFragment::into(FinalAnswerRetry);
+                        sess.record_conversation_items(
+                            &turn_context,
+                            &step_context.settings.model_info,
+                            std::slice::from_ref(&retry_prompt),
+                        )
+                        .await;
+                        continue;
+                    }
                     last_agent_message.clone_from(&completion_hooks.last_assistant_message);
                     let stop_outcome = completion_hooks
                         .run_stop(&sess, &step_context, stop_hook_active)
@@ -2498,6 +2521,7 @@ pub(super) async fn built_tools(
 struct AssistantMessages {
     final_answer: Option<String>,
     trailing_commentary: Option<String>,
+    observation: FinalAnswerObservation,
 }
 
 impl AssistantMessages {
@@ -3689,6 +3713,9 @@ async fn try_run_sampling_request(
                 if let Some(tool) = output_result.tool_future {
                     in_flight.push_back(tool);
                 }
+                last_agent_message
+                    .observation
+                    .observe_output_item(output_result.final_answer);
                 if let Some(agent_message) = output_result.last_agent_message {
                     last_agent_message.record(agent_message);
                 }
