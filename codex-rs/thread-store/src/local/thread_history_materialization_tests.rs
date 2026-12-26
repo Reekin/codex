@@ -1325,9 +1325,14 @@ async fn late_terminal_record_decides_superseded_turn_status() {
         let thread_id = ThreadId::default();
         create_paginated_thread(&store, thread_id).await;
         let mut late_terminal = turn_completed("finishing-turn");
-        if let RolloutItem::EventMsg(EventMsg::TurnComplete(event)) = &mut late_terminal {
-            event.error = late_error;
-        }
+        let RolloutItem::EventMsg {
+            event: EventMsg::TurnComplete(event),
+            ..
+        } = &mut late_terminal
+        else {
+            panic!("expected a turn completion");
+        };
+        event.error = late_error;
         store
             .append_items(AppendThreadItemsParams {
                 thread_id,
