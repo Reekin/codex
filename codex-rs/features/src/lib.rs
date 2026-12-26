@@ -3052,6 +3052,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     },
     FeatureSpec {
         id: Feature::LocalContextCompaction,
+        audience: Audience::General,
         key: "local_context_compaction",
         stage: Stage::Stable,
         default_enabled: false,
