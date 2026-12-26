@@ -1,11 +1,11 @@
 """Real-path acceptance for downstream personal Codex features on a packaged binary.
 
-Python 3.11+, stdlib only. Usage:
+Python 3.11+, websockets >= 14 for persisted context recovery. Usage:
     python personal_acceptance.py --codex ABSOLUTE\\PATH\\codex.exe [--case NAME|all]
     python personal_acceptance.py --self-test      (fixture server only, no binary)
 
 Every case owns a temporary CODEX_HOME, a working directory, a loopback Responses
-fixture serving SSE on /v1/responses, and one `codex app-server --stdio` process
+fixture serving SSE or WebSocket on /v1/responses, and one `codex app-server --stdio` process
 configured with `-c` overrides. Assertions use captured model requests and
 app-server responses/notifications only. Prints one PASS/FAIL/SKIP line per case
 and exits non-zero when any case fails.
@@ -731,7 +731,68 @@ def case_superseded_turn(binary, paginated):
         return "orphaned turn reads interrupted; lastTurnId fork keeps A and excludes B"
 
 
+def case_persisted_context_recovery(binary):
+    from websockets.exceptions import ConnectionClosed
+    from websockets.sync.server import serve
+
+    requests = []
+
+    def respond(ws):
+        while True:
+            try:
+                body = json.loads(ws.recv())
+            except ConnectionClosed:
+                return
+            if body.get("generate") is False:
+                rid, output = "warmup", []
+            else:
+                requests.append(body)
+                if len(requests) == 2:
+                    ws.send(json.dumps({"type": "error", "status": 400, "error": {
+                        "type": "invalid_request_error", "param": "previous_response_id",
+                        "code": "unsupported_persisted_item_context", "message": "cannot replay",
+                    }}))
+                    continue
+                rid = f"resp_{len(requests)}"
+                output = [dict(assistant("FIRST_REPLY" if len(requests) == 1 else RECOVERED_ANSWER),
+                               id=f"msg_{rid}")]
+            ws.send(json.dumps({"type": "response.created", "response": {"id": rid}}))
+            for item in output:
+                ws.send(json.dumps({"type": "response.output_item.done", "output_index": 0,
+                                    "item": item}))
+            ws.send(json.dumps({"type": "response.completed",
+                                "response": {"id": rid, "output": output}}))
+
+    with serve(respond, "127.0.0.1", 0) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with Harness(binary, "persisted_context", None) as h:
+                rpc = h.start({
+                    "model_providers.fixture.base_url": f"http://127.0.0.1:{server.socket.getsockname()[1]}/v1",
+                    "model_providers.fixture.supports_websockets": True,
+                    "model_providers.fixture.stream_max_retries": 1,
+                })
+                rpc.turn(h.thread, "FIRST_PROMPT")
+                turn = rpc.turn(h.thread, "SECOND_PROMPT")
+                assert len(requests) == 3, f"saw {len(requests)} generation requests"
+                _, rejected, replay = requests
+                assert rejected.get("previous_response_id") == "resp_1", "expected continuation"
+                assert not replay.get("previous_response_id"), "retry kept a response ID"
+                history = json.dumps(replay["input"])
+                for marker in ("FIRST_PROMPT", "FIRST_REPLY", "SECOND_PROMPT"):
+                    assert history.count(marker) == 1, f"missing or duplicate {marker}"
+                answers = [p["item"]["text"] for p in rpc.notifications("item/completed", h.thread)
+                           if p["turnId"] == turn and p["item"]["type"] == "agentMessage"]
+                assert answers == [RECOVERED_ANSWER], answers
+                return "rejected continuation recovered with complete history and one answer"
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
 CASES = {
+    "persisted_context_recovery": case_persisted_context_recovery,
     "exec_argv": lambda b: case_exec_argv(b),
     "exec_argv_off": lambda b: case_exec_argv(b, enabled=False),
     "final_answer_retry_empty": lambda b: case_final_answer_retry(b, "empty"),
