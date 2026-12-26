@@ -284,7 +284,9 @@ async fn screenshots_and_large_calls_are_cleaned_and_images_recalled() -> Result
     test.submit_text_turn("Start the GUI check.").await?;
     let patch = format!(
         "*** Begin Patch\n{}*** End Patch",
-        "+fixture line\n".repeat(200)
+        // The 1x1 screenshot costs one patch under the unified image budget.
+        // Cross the marking threshold with the call itself.
+        "+fixture line\n".repeat(600)
     );
     let items: Vec<ResponseItem> = serde_json::from_value(json!([
         {"type":"function_call","id":"fc_shot","call_id":"drop-shot","name":"js","arguments":"{}"},

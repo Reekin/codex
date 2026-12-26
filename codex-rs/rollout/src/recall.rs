@@ -124,9 +124,13 @@ impl RecallArchive {
                 .ok_or_else(|| io::Error::other("recall ancestor rollout is unavailable"))?;
             end = Some(base);
         }
-        tokio::task::spawn_blocking(move || {
-            let mut archive = Self::default();
-            for (path, end) in segments.into_iter().rev() {
+        let mut archive = Self::default();
+        for (path, end) in segments.into_iter().rev() {
+            let segment = path.clone();
+            let (mut items, ordinals) = tokio::task::spawn_blocking(move || {
+                let path = segment;
+                let mut items = Vec::new();
+                let mut ordinals = Vec::new();
                 let mut file = crate::open_rollout_seekable_reader(&path, || false)?;
                 let length = file.seek(SeekFrom::End(0))?;
                 file.rewind()?;
@@ -147,18 +151,31 @@ impl RecallArchive {
                     }) {
                         continue;
                     }
-                    let plain_path = crate::plain_rollout_path(&path);
-                    let source = plain_path.file_name().unwrap_or_default().to_string_lossy();
-                    archive.record(
-                        record.item,
-                        &format!("{source}:{}", record.ordinal.unwrap_or(index as u64)),
-                    )?;
+                    if matches!(
+                        &record.item,
+                        RolloutItem::ResponseItem(_)
+                            | RolloutItem::TurnContext(_)
+                            | RolloutItem::EventMsg {
+                                event: EventMsg::TurnStarted(_),
+                                ..
+                            }
+                    ) {
+                        items.push(record.item);
+                        ordinals.push(record.ordinal.unwrap_or(index as u64));
+                    }
                 }
+                Ok((items, ordinals))
+            })
+            .await
+            .map_err(io::Error::other)??;
+            crate::RolloutRecorder::hydrate_recorded_images(&path, &mut items).await?;
+            let plain_path = crate::plain_rollout_path(&path);
+            let source = plain_path.file_name().unwrap_or_default().to_string_lossy();
+            for (item, ordinal) in items.into_iter().zip(ordinals) {
+                archive.record(item, &format!("{source}:{ordinal}"))?;
             }
-            Ok(archive)
-        })
-        .await
-        .map_err(io::Error::other)?
+        }
+        Ok(archive)
     }
 
     fn record(&mut self, item: RolloutItem, source: &str) -> io::Result<()> {
