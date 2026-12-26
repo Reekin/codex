@@ -5,6 +5,7 @@ use crate::maybe_emit_implicit_skill_invocation;
 use crate::session::session::Session;
 use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::ExecCommandToolOutput;
+use crate::tools::context::SharedTurnDiffTracker;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
@@ -51,9 +52,10 @@ use super::ExecCommandWorkdirArgs;
 use super::post_unified_exec_tool_use_payload;
 use super::preparation::ExecCommandLifetime;
 use super::preparation::ParsedExecCommand;
+use super::preparation::PreparedExecCommand;
 
 // A byte limit is a conservative hard token bound even for byte-fallback tokenizers.
-const EXEC_COMMAND_REJECTION_MAX_BYTES: usize = 900;
+pub(super) const EXEC_COMMAND_REJECTION_MAX_BYTES: usize = 900;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ExecCommandHandlerOptions {
@@ -204,7 +206,6 @@ impl ExecCommandHandler {
             }
         };
 
-        let manager: &UnifiedExecProcessManager = &session.services.unified_exec_manager;
         let context = UnifiedExecContext::new(
             session.clone(),
             step_context.clone(),
@@ -224,139 +225,152 @@ impl ExecCommandHandler {
         )
         .await;
         let prepared = parsed.prepare(self.lifetime)?;
-        let max_output_tokens = prepared.max_output_tokens;
-        let fs = prepared.turn_environment.environment().get_filesystem();
-        let aborted = || {
-            boxed_tool_output(AbortedToolOutput::exec_command(
-                started.elapsed().as_secs_f32().max(0.1),
-            ))
-        };
-        let intercepted_patch = intercept_apply_patch(
-            &prepared.resolved.command,
-            &prepared.cwd,
-            &prepared.turn_environment,
-            context.session.clone(),
-            Arc::clone(&context.step_context),
-            context.cancellation_token.clone(),
-            Some(&tracker),
-            &context.call_id,
-            "exec_command",
-        )
-        .await;
-        let intercepted_patch = match intercepted_patch {
-            Err(FunctionCallError::Blocked(_)) if context.cancellation_token.is_cancelled() => {
-                return Ok(aborted());
-            }
-            result => result?,
-        };
-        if let Some(output) = intercepted_patch {
-            return Ok(boxed_tool_output(InterceptedApplyPatchOutput {
-                hook_use_id: output.hook_use_id,
-                output: ExecCommandToolOutput {
-                    event_call_id: String::new(),
-                    chunk_id: String::new(),
-                    wall_time: std::time::Duration::ZERO,
-                    raw_output: CapturedStream {
-                        text: output.content,
-                        omitted_bytes: 0,
-                    },
-                    truncation_policy: step_context.settings.model_info.truncation_policy.into(),
-                    max_output_tokens,
-                    process_id: None,
-                    exit_code: None,
-                    original_token_count: None,
-                    hook_command: Some(output.patch),
-                    tool_cwd: Some(output.cwd),
-                },
-            }));
-        }
+        run_prepared(prepared, context, tracker, started, |err| {
+            let message = format!("exec_command failed: {err:?}");
+            truncate_middle_chars(&message, EXEC_COMMAND_REJECTION_MAX_BYTES)
+        })
+        .await
+    }
+}
 
-        emit_unified_exec_tty_metric(&step_context.session_telemetry, prepared.tty);
-        crate::tools::lifecycle::notify_command_start(
-            context.session.as_ref(),
-            context.step_context.turn.as_ref(),
-            &context.call_id,
-            &prepared.resolved.command,
-            &prepared.cwd,
-            fs.as_ref(),
-        )
-        .await;
-        // Preparation can be cancelled. Reserve a process only once it is done.
-        if prepared.completion_timeout.is_none() && context.cancellation_token.is_cancelled() {
+pub(super) async fn run_prepared(
+    prepared: PreparedExecCommand,
+    context: UnifiedExecContext,
+    tracker: SharedTurnDiffTracker,
+    started: std::time::Instant,
+    format_error: impl FnOnce(&UnifiedExecError) -> String,
+) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
+    let session = &context.session;
+    let step_context = &context.step_context;
+    let manager = &session.services.unified_exec_manager;
+    let tool_name = prepared.resolved.tool_name();
+    let max_output_tokens = prepared.max_output_tokens;
+    let fs = prepared.turn_environment.environment().get_filesystem();
+    let aborted = || {
+        boxed_tool_output(AbortedToolOutput::exec_command(
+            started.elapsed().as_secs_f32().max(0.1),
+        ))
+    };
+    let intercepted_patch = intercept_apply_patch(
+        &prepared.resolved.command,
+        &prepared.cwd,
+        &prepared.turn_environment,
+        context.session.clone(),
+        Arc::clone(&context.step_context),
+        context.cancellation_token.clone(),
+        Some(&tracker),
+        &context.call_id,
+        &tool_name.name,
+    )
+    .await;
+    let intercepted_patch = match intercepted_patch {
+        Err(FunctionCallError::Blocked(_)) if context.cancellation_token.is_cancelled() => {
             return Ok(aborted());
         }
-        let reservation = manager.reserve_process_id().await;
-        let hook_command = prepared.hook_command.clone();
-        let tool_cwd =
-            (!prepared.turn_environment.environment().is_remote()).then(|| prepared.cwd.clone());
-        let request = ExecCommandRequest {
-            network: context
-                .step_context
-                .turn
-                .network_for(prepared.turn_environment.permission_profile())
-                .cloned(),
-            prepared,
-            reservation,
-        };
-        let result = match request.prepared.completion_timeout {
-            Some(timeout) => {
-                UnifiedExecProcessManager::exec_command_to_completion(request, &context, timeout)
-                    .await
-            }
-            None => manager.exec_command(request, &context).await,
-        };
-        match result {
-            Ok(response) => {
-                let tags = [shell_snapshot_mode_tag(&session)];
-                step_context.session_telemetry.counter(
-                    EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,
-                    response.wall_time.as_millis().min(i64::MAX as u128) as i64,
-                    &tags,
-                );
-                step_context.session_telemetry.counter(
-                    EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_COUNT_METRIC,
-                    /*inc*/ 1,
-                    &tags,
-                );
-                Ok(boxed_tool_output(response))
-            }
-            Err(UnifiedExecError::Cancelled) => Ok(aborted()),
-            Err(UnifiedExecError::SandboxDenied {
-                output,
-                original_token_count,
-                output_omitted_bytes,
-                ..
-            }) => {
-                let output_text = output.aggregated_output.text;
-                let original_token_count =
-                    original_token_count.unwrap_or_else(|| approx_token_count(&output_text));
-                Ok(boxed_tool_output(ExecCommandToolOutput {
-                    event_call_id: context.call_id.clone(),
-                    chunk_id: generate_chunk_id(),
-                    wall_time: output.duration,
-                    raw_output: CapturedStream {
-                        text: output_text,
-                        omitted_bytes: output_omitted_bytes.map_or(0, std::num::NonZeroUsize::get),
-                    },
-                    truncation_policy: step_context.settings.model_info.truncation_policy.into(),
-                    max_output_tokens,
-                    // Sandbox denial is terminal, so there is no live
-                    // process for write_stdin to resume.
-                    process_id: None,
-                    exit_code: Some(output.exit_code),
-                    original_token_count: Some(original_token_count),
-                    hook_command: Some(hook_command),
-                    tool_cwd,
-                }))
-            }
-            Err(err) => {
-                let message = format!("exec_command failed: {err:?}");
-                Err(FunctionCallError::RespondToModel(truncate_middle_chars(
-                    &message,
-                    EXEC_COMMAND_REJECTION_MAX_BYTES,
-                )))
-            }
+        result => result?,
+    };
+    if let Some(output) = intercepted_patch {
+        return Ok(boxed_tool_output(InterceptedApplyPatchOutput {
+            hook_use_id: output.hook_use_id,
+            output: ExecCommandToolOutput {
+                event_call_id: String::new(),
+                chunk_id: String::new(),
+                wall_time: std::time::Duration::ZERO,
+                raw_output: CapturedStream {
+                    text: output.content,
+                    omitted_bytes: 0,
+                },
+                truncation_policy: step_context.settings.model_info.truncation_policy.into(),
+                max_output_tokens,
+                process_id: None,
+                exit_code: None,
+                original_token_count: None,
+                hook_metadata: Some(crate::tools::sandboxing::ExecHookMetadata::shell(
+                    &output.patch,
+                )),
+                tool_cwd: Some(output.cwd),
+            },
+        }));
+    }
+
+    emit_unified_exec_tty_metric(&step_context.session_telemetry, prepared.tty);
+    crate::tools::lifecycle::notify_command_start(
+        context.session.as_ref(),
+        context.step_context.turn.as_ref(),
+        &context.call_id,
+        &prepared.resolved.command,
+        &prepared.cwd,
+        fs.as_ref(),
+    )
+    .await;
+    // Preparation can be cancelled. Reserve a process only once it is done.
+    if prepared.completion_timeout.is_none() && context.cancellation_token.is_cancelled() {
+        return Ok(aborted());
+    }
+    let reservation = manager.reserve_process_id().await;
+    let hook_metadata = prepared.resolved.hook_metadata();
+    let tool_cwd =
+        (!prepared.turn_environment.environment().is_remote()).then(|| prepared.cwd.clone());
+    let request = ExecCommandRequest {
+        network: context
+            .step_context
+            .turn
+            .network_for(prepared.turn_environment.permission_profile())
+            .cloned(),
+        prepared,
+        reservation,
+    };
+    let result = match request.prepared.completion_timeout {
+        Some(timeout) => {
+            UnifiedExecProcessManager::exec_command_to_completion(request, &context, timeout).await
         }
+        None => manager.exec_command(request, &context).await,
+    };
+    match result {
+        Ok(response) => {
+            let tags = [shell_snapshot_mode_tag(session)];
+            step_context.session_telemetry.counter(
+                EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,
+                response.wall_time.as_millis().min(i64::MAX as u128) as i64,
+                &tags,
+            );
+            step_context.session_telemetry.counter(
+                EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_COUNT_METRIC,
+                /*inc*/ 1,
+                &tags,
+            );
+            Ok(boxed_tool_output(response))
+        }
+        Err(UnifiedExecError::Cancelled) => Ok(aborted()),
+        Err(UnifiedExecError::SandboxDenied {
+            output,
+            original_token_count,
+            output_omitted_bytes,
+            ..
+        }) => {
+            let output_text = output.aggregated_output.text;
+            let original_token_count =
+                original_token_count.unwrap_or_else(|| approx_token_count(&output_text));
+            Ok(boxed_tool_output(ExecCommandToolOutput {
+                event_call_id: context.call_id.clone(),
+                chunk_id: generate_chunk_id(),
+                wall_time: output.duration,
+                raw_output: CapturedStream {
+                    text: output_text,
+                    omitted_bytes: output_omitted_bytes.map_or(0, std::num::NonZeroUsize::get),
+                },
+                truncation_policy: step_context.settings.model_info.truncation_policy.into(),
+                max_output_tokens,
+                // Sandbox denial is terminal, so there is no live
+                // process for write_stdin to resume.
+                process_id: None,
+                exit_code: Some(output.exit_code),
+                original_token_count: Some(original_token_count),
+                hook_metadata: Some(hook_metadata),
+                tool_cwd,
+            }))
+        }
+        Err(err) => Err(FunctionCallError::RespondToModel(format_error(&err))),
     }
 }
 

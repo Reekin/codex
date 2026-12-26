@@ -15,6 +15,7 @@ use crate::tools::handlers::CurrentTimeHandler;
 use crate::tools::handlers::DynamicToolHandler;
 use crate::tools::handlers::ENVIRONMENT_ID_DESCRIPTION;
 use crate::tools::handlers::EnvironmentInfoHandler;
+use crate::tools::handlers::ExecArgvHandler;
 use crate::tools::handlers::ExecCommandHandler;
 use crate::tools::handlers::ExecCommandHandlerOptions;
 use crate::tools::handlers::GetContextRemainingHandler;
@@ -1540,6 +1541,9 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
         }),
     };
     if features.enabled(Feature::UnifiedExec) {
+        if features.enabled(Feature::ExecArgv) {
+            registry.add(ExecArgvHandler::new(options));
+        }
         registry.add(ExecCommandHandler::new(options));
         registry.add(WriteStdinHandler);
     } else {

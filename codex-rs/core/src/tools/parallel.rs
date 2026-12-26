@@ -283,6 +283,10 @@ impl ToolCallRuntime {
         let abort_session = Arc::clone(&session);
         let abort_source = source.clone();
         let abort_turn = Arc::clone(&turn);
+        let exec_argv_enabled = turn
+            .config
+            .features
+            .enabled(codex_features::Feature::ExecArgv);
         let dispatch_call_state = Arc::clone(&call_state);
         let dispatch_call = call.clone();
         let thread_id = session.thread_id;
@@ -484,7 +488,7 @@ impl ToolCallRuntime {
                         )
                         .await;
                     }
-                    Ok(Self::stopped_response(&call, stop))
+                    Ok(Self::stopped_response(&call, stop, exec_argv_enabled))
                 }
             };
             // Use one completion measurement for logging and response formatting.
@@ -540,14 +544,25 @@ impl ToolCallRuntime {
     }
 
     pub(crate) fn aborted_before_dispatch(call: &ToolCall) -> AnyToolResult {
-        Self::stopped_response(call, ToolAbort::BeforeDispatch)
+        Self::stopped_response(call, ToolAbort::BeforeDispatch, false)
     }
 
-    fn stopped_response(call: &ToolCall, stop: ToolAbort) -> AnyToolResult {
+    fn stopped_response(
+        call: &ToolCall,
+        stop: ToolAbort,
+        exec_argv_enabled: bool,
+    ) -> AnyToolResult {
         let output = match stop {
             ToolAbort::BeforeDispatch => AbortedToolOutput {
                 message: "aborted before dispatch".to_string(),
             },
+            ToolAbort::User(secs)
+                if exec_argv_enabled
+                    && call.tool_name.is_default_namespace()
+                    && call.tool_name.name == "exec_argv" =>
+            {
+                AbortedToolOutput::exec_command(secs)
+            }
             ToolAbort::User(secs) => AbortedToolOutput::by_user(&call.tool_name, secs),
         };
         AnyToolResult {

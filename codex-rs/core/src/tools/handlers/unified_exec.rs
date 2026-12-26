@@ -11,18 +11,22 @@ use crate::tools::context::ToolPayload;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::registry::PostToolUsePayload;
+use crate::tools::sandboxing::ExecHookMetadata;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_shell_command::shell_detect::detect_shell_type;
+use codex_tools::ToolName;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod exec_argv;
 mod exec_command;
 pub(crate) mod preparation;
 mod write_stdin;
 
+pub use exec_argv::ExecArgvHandler;
 pub use exec_command::ExecCommandHandler;
 pub(crate) use exec_command::ExecCommandHandlerOptions;
 pub use write_stdin::WriteStdinHandler;
@@ -126,7 +130,50 @@ fn default_tty() -> bool {
 #[derive(Debug)]
 pub(crate) struct ResolvedCommand {
     pub(crate) command: Vec<String>,
-    pub(crate) shell: ShellInvocation,
+    pub(crate) launch: CommandLaunch,
+}
+
+/// How unified exec turns `ResolvedCommand::command` into a process.
+///
+/// Every shell-derived transform (snapshots, login PATH setup, PowerShell
+/// preparation, brokered shell restores) applies only to `Shell` launches.
+#[derive(Debug)]
+pub(crate) enum CommandLaunch {
+    /// `command` runs `script` through a shell chosen by Codex.
+    Shell {
+        invocation: ShellInvocation,
+        script: String,
+    },
+    /// `command` is the model's argv, passed unchanged to process creation.
+    Argv,
+}
+
+impl ResolvedCommand {
+    pub(crate) fn shell(&self) -> Option<&ShellInvocation> {
+        match &self.launch {
+            CommandLaunch::Shell { invocation, .. } => Some(invocation),
+            CommandLaunch::Argv => None,
+        }
+    }
+
+    pub(crate) fn is_posix_login_shell(&self) -> bool {
+        self.shell().is_some_and(ShellInvocation::is_posix_login)
+    }
+
+    /// The model-facing tool that owns this launch.
+    pub(crate) fn tool_name(&self) -> ToolName {
+        match self.launch {
+            CommandLaunch::Shell { .. } => ToolName::plain("exec_command"),
+            CommandLaunch::Argv => ToolName::plain("exec_argv"),
+        }
+    }
+
+    pub(crate) fn hook_metadata(&self) -> ExecHookMetadata {
+        match &self.launch {
+            CommandLaunch::Shell { script, .. } => ExecHookMetadata::shell(script),
+            CommandLaunch::Argv => ExecHookMetadata::argv(&self.command),
+        }
+    }
 }
 
 fn post_unified_exec_tool_use_payload(
@@ -146,7 +193,9 @@ fn post_unified_exec_tool_use_payload(
         tool_name: match committed_tool {
             Some("apply_patch") => HookToolName::apply_patch(),
             Some(name) => HookToolName::new(name),
-            None => HookToolName::bash(),
+            None => result
+                .post_tool_use_tool_name()
+                .map_or_else(HookToolName::bash, HookToolName::new),
         },
         tool_use_id,
         parent_tool_use_id: committed_tool.map(|_| invocation.call_id.to_string()),
@@ -178,9 +227,12 @@ pub(crate) fn get_command(
     };
     Ok(ResolvedCommand {
         command: shell.derive_exec_args(&args.cmd, use_login_shell),
-        shell: ShellInvocation {
-            shell,
-            use_login_shell,
+        launch: CommandLaunch::Shell {
+            invocation: ShellInvocation {
+                shell,
+                use_login_shell,
+            },
+            script: args.cmd.clone(),
         },
     })
 }

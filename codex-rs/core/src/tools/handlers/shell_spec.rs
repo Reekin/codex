@@ -111,6 +111,76 @@ pub(super) fn create_exec_command_tool(
     })
 }
 
+pub(super) fn create_exec_argv_tool(
+    options: ExecCommandHandlerOptions,
+    context: ShellToolContext,
+) -> ToolSpec {
+    let yield_time_ms_description = if cfg!(windows) {
+        "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms."
+    } else {
+        "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms."
+    };
+    let mut properties = BTreeMap::from([
+        (
+            "argv".to_string(),
+            JsonSchema::array(
+                JsonSchema::string(Some(
+                    "One command argument. The first item names the native executable to launch."
+                        .to_string(),
+                )),
+                Some(
+                    "Program and arguments passed directly to process creation; the launched program may interpret its own arguments."
+                        .to_string(),
+                ),
+            ),
+        ),
+        (
+            "workdir".to_string(),
+            JsonSchema::string(Some(
+                "Working directory for the command. Defaults to the turn cwd.".to_string(),
+            )),
+        ),
+        (
+            "tty".to_string(),
+            JsonSchema::boolean(Some(
+                "True allocates a PTY for the command; false or omitted uses plain pipes."
+                    .to_string(),
+            )),
+        ),
+        (
+            "yield_time_ms".to_string(),
+            JsonSchema::number(Some(yield_time_ms_description.to_string())),
+        ),
+        (
+            "max_output_tokens".to_string(),
+            context.max_output_tokens(),
+        ),
+    ]);
+    if let Some(description) = options.environment_id_description {
+        properties.insert(
+            "environment_id".to_string(),
+            JsonSchema::string(Some(description.to_string())),
+        );
+    }
+    properties.extend(create_approval_parameters(
+        options.exec_permission_approvals_enabled,
+    ));
+
+    ToolSpec::Function(ResponsesApiTool {
+        name: "exec_argv".to_string(),
+        description: "Runs one external native executable with an argv vector and returns output or a session ID for ongoing interaction. Use for direct program calls such as git status or node script.js. Use exec_command with the appropriate shell for pipelines, redirects, glob expansion, shell variables, builtins, control flow, shell initialization, and Windows .cmd/.bat/.ps1 scripts or shims. A full executable path can fix program lookup; a full script path does not remove its shell semantics. This tool adds no shell interpretation, but an explicitly launched shell or interpreter still interprets its command or code arguments; argv does not make those arguments literal data."
+            .to_string(),
+        strict: false,
+        defer_loading: None,
+        parameters: JsonSchema::object(
+            properties,
+            Some(vec!["argv".to_string()]),
+            Some(false.into()),
+        ),
+        output_schema: Some(unified_exec_output_schema().into()),
+    })
+}
+
 pub(super) fn create_write_stdin_tool(context: ShellToolContext) -> ToolSpec {
     let properties = BTreeMap::from([
         (

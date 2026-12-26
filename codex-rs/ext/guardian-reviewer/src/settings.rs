@@ -44,6 +44,7 @@ pub fn reviewer_tool_policy() -> ToolPolicy {
     ToolPolicy {
         allowed_tools: Some(
             [
+                "exec_argv",
                 "exec_command",
                 "write_stdin",
                 "environment_info",
