@@ -19,6 +19,7 @@ use crate::agent::host::ServiceTierAcceptance;
 use crate::config::Config;
 use crate::context_manager::ContextManager;
 use crate::context_manager::HistoryReplacement;
+use crate::context_manager::context_usage::RequestOverhead;
 use crate::session::PreviousTurnSettings;
 use crate::session::session::SessionConfiguration;
 use crate::session::startup_prewarm::SessionStartupPrewarmHandle;
@@ -97,6 +98,8 @@ pub(crate) struct SessionState {
     pub(crate) history_reset: CancellationToken,
     pub(crate) latest_rate_limits: Option<RateLimitSnapshot>,
     pub(crate) latest_token_usage_record: Option<TokenUsageRecord>,
+    /// Base-instruction and tool-definition size of the latest sampling request.
+    pub(crate) request_overhead: RequestOverhead,
     pub(crate) mcp_dependency_prompted: HashSet<String>,
     /// Settings used by the latest regular user turn, used for turn-to-turn
     /// model/realtime handling on subsequent regular turns (including full-context
@@ -159,6 +162,7 @@ impl SessionState {
             latest_rate_limits: None,
             latest_token_usage_record: None,
             last_sampling_cot_removed: None,
+            request_overhead: RequestOverhead::default(),
             mcp_dependency_prompted: HashSet::new(),
             previous_turn_settings: None,
             last_started_turn_id: None,
@@ -339,16 +343,12 @@ impl SessionState {
     pub(crate) fn update_token_info_from_usage(
         &mut self,
         usage: &TokenUsage,
+        active_usage: &TokenUsage,
         model_context_window: Option<i64>,
-        includes_reasoning: bool,
         input_item_count: usize,
     ) {
-        self.history.update_token_info(
-            usage,
-            model_context_window,
-            includes_reasoning,
-            input_item_count,
-        );
+        self.history
+            .update_token_info(usage, active_usage, model_context_window, input_item_count);
     }
 
     pub(crate) fn ensure_auto_compact_window_server_prefill_from_usage(

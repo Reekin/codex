@@ -413,7 +413,6 @@ async fn turn_completion_metrics_follow_model_switch(scenario: UsageScenario) {
                 ..TokenUsage::default()
             }
             .into(),
-            /*includes_reasoning*/ false,
         )
         .await
         .expect("earlier session usage should be recorded");
@@ -436,11 +435,7 @@ async fn turn_completion_metrics_follow_model_switch(scenario: UsageScenario) {
         };
         // Local pre-turn compaction records usage with the previous model's context.
         session
-            .update_token_usage_info(
-                &previous_context,
-                compaction_usage.clone().into(),
-                /*includes_reasoning*/ false,
-            )
+            .update_token_usage_info(&previous_context, compaction_usage.clone().into())
             .await
             .expect("compaction usage should be recorded");
         expected_usage.push((previous_context.model_info().slug.clone(), compaction_usage));
@@ -472,10 +467,7 @@ async fn turn_completion_metrics_follow_model_switch(scenario: UsageScenario) {
                     &turn_context,
                     &response_context.initial_settings,
                     response_usage.clone().into(),
-                    crate::session::TokenUsageContext::Sampling {
-                        includes_reasoning: false,
-                        input_item_count: 0,
-                    },
+                    crate::session::TokenUsageContext::Sampling(Default::default()),
                 )
                 .await
                 .expect("response usage should be recorded");

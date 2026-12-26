@@ -1772,6 +1772,9 @@ impl MessageProcessor {
             ClientRequest::ThreadImageRead { params, .. } => {
                 self.thread_processor.thread_image_read(params).await
             }
+            ClientRequest::ThreadTokenUsageRead { params, .. } => {
+                self.thread_processor.thread_token_usage_read(params).await
+            }
             ClientRequest::ThreadShellCommand { params, .. } => {
                 self.thread_processor
                     .thread_shell_command(&request_id, params)

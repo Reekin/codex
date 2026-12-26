@@ -10445,6 +10445,7 @@ fn token_usage_notification(
                 reasoning_output_tokens: 0,
             },
             model_context_window,
+            context_usage: None,
         },
     })
 }
