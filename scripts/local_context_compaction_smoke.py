@@ -223,8 +223,10 @@ class Rpc:
             "model_providers.fixture.stream_max_retries": "0",
         }
         args = [str(binary), "app-server", "--stdio"]
-        for key, value in config.items():
-            args.extend(["-c", f"{key}={value}"])
+        (root / "home" / "config.toml").write_text(
+            "".join(f"{key} = {value}\n" for key, value in config.items()),
+            encoding="utf-8",
+        )
         self.proc = subprocess.Popen(
             args,
             stdin=subprocess.PIPE,

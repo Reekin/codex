@@ -6,7 +6,7 @@ Python 3.11+, websockets >= 14 for persisted context recovery. Usage:
 
 Every case owns a temporary CODEX_HOME, a working directory, a loopback Responses
 fixture serving SSE or WebSocket on /v1/responses, and one `codex app-server --stdio` process
-configured with `-c` overrides. Assertions use captured model requests and
+configured by its own `config.toml`. Assertions use captured model requests and
 app-server responses/notifications only. Prints one PASS/FAIL/SKIP line per case
 and exits non-zero when any case fails.
 """
@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import uuid
 
 
@@ -228,6 +229,10 @@ def fixture_config(port, overrides):
     return config
 
 
+def fixture_toml(config):
+    return "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in config.items())
+
+
 class Rpc:
     """Drives one app-server over stdio."""
 
@@ -241,8 +246,7 @@ class Rpc:
         env.update(CODEX_HOME=str(root / "home"), NO_PROXY="127.0.0.1,localhost")
         env.update(env_extra or {})
         args = [str(binary), "app-server", "--stdio"]
-        for key, value in config.items():
-            args.extend(["-c", f"{key}={json.dumps(value)}"])
+        (root / "home" / "config.toml").write_text(fixture_toml(config), encoding="utf-8")
         self.queue = queue.Queue()
         self.pending = []
         self.events = []
@@ -862,9 +866,12 @@ def self_test():
         model.shutdown()
         model.server_close()
         server.join(timeout=5)
-    args = [f"{k}={json.dumps(v)}" for k, v in fixture_config(1234, {
-        "model_catalog_json": r"C:\temp\models.json"}).items()]
-    assert r'model_catalog_json="C:\\temp\\models.json"' in args, args
+    config = tomllib.loads(fixture_toml(fixture_config(1234, {
+        "model_catalog_json": r"C:\temp\models.json", "features.exec_argv": True,
+    })))
+    assert config["model_catalog_json"] == r"C:\temp\models.json"
+    assert config["features"]["exec_argv"] is True
+    assert config["model_providers"]["fixture"]["request_max_retries"] == 0
     json.dumps({"models": [catalog_model("a"), catalog_model("b", supports_remote_compaction=False)]})
     with CaseDirectory(prefix="codex-acceptance-selftest-") as temporary:
         root = Path(temporary)
@@ -876,7 +883,7 @@ def self_test():
             lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
             assert lines[0]["type"] == "session_meta"
             assert [line.get("ordinal") for line in lines][-1] == (len(lines) - 1 if paginated else None)
-    print("PASS self_test: fixture SSE, capture, error path, config args, catalog, rollout writer")
+    print("PASS self_test: fixture SSE, capture, error path, config.toml, catalog, rollout writer")
 
 
 def main():
