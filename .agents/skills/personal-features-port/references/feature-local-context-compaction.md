@@ -148,7 +148,7 @@ keep original local records queryable without a hosted notes service.
 ## P0 Acceptance
 
 1. Hold a marking response open while ordinary model work completes. Verify current model settings,
-   an unchanged ordinary-request prefix, largest-first candidates with visible call IDs, one
+   an unchanged ordinary-request prefix, oldest-first candidates with visible call IDs, one
    in-flight batch, and unchanged live dialogue (REQ-1,2,5).
 2. Accumulate validated savings: 50 to 30 must not rewrite; 70 to 40 may rewrite. Newer unmarked
    results and concurrent batch targets survive; originals remain queryable (REQ-2,3,7,8).

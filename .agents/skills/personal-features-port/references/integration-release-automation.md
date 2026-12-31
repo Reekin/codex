@@ -51,8 +51,9 @@ After push:
 
 - If the task only asks to push or trigger the remote build, confirm the expected workflow started
   for the pushed commit and stop.
-- Monitor CI, retry failures, or confirm final artifacts only when the user explicitly asks to wait,
-  babysit, or verify release completion.
+- For a complete port, monitor the release through Windows package acceptance. Resume an
+  interrupted run by matching its SHA, report and published assets before triggering more work.
+  Track the macOS attachment separately; wait for it when included in the requested deliverables.
 - Never claim a downloadable artifact is available without confirming the workflow completed for
   the exact integration commit.
 

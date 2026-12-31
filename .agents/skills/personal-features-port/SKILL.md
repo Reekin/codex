@@ -13,7 +13,8 @@ Use this priority when sources disagree:
 
 1. An explicit requirement change approved for the current task.
 2. The feature contract in this skill.
-3. The direct previous accepted feature branch or tag and its executable tests.
+3. The last accepted integration's behavior and tests, read alongside the direct feature tag.
+   The integration records how the features work together; the tag isolates the feature's intent.
 4. Current upstream architecture for hook and adapter placement.
 
 Treat old code as evidence, not as the contract. Do not weaken a contract to match an incomplete port.
@@ -65,8 +66,11 @@ Before editing code:
 
 1. Inspect worktrees, local branches, remote branches, and tags. Confirm `HEAD` matches the latest
    accepted integration tag; do not trust the current directory name alone.
-2. Read the repository `AGENTS.md`, this file, and the target feature reference.
-3. Resolve the target upstream stable tag and the direct previous immutable feature acceptance tag.
+2. Read applicable repository and subtree `AGENTS.md` files where present, this file, and
+   the target feature reference.
+3. Verify the target upstream stable tag. Follow [migration preflight](references/migration-preflight.md)
+   before dispatch: run the read-only inventory, resolve shared upstream changes once, and
+   assign each feature its prior merge deltas and integration checks.
 4. Create or reuse `integration-<target-version>` from the target upstream tag.
 5. Before creating feature branches, carry this complete skill and integration-owned release
    and validation infrastructure (the `codex-branch-*` and `personal-port-*` workflows) from the
@@ -95,7 +99,8 @@ Do not begin broad implementation edits until the previous implementation and ne
 accounted for.
 
 Port one feature per agent. Hand off the committed tip, static review, tests and integration
-notes as soon as the feature is ready. Release the agent slot for the next feature. The
+notes as soon as the feature is ready. Identify standalone assumptions to remove at merge and
+the tests that exercise their replacements. Release the agent slot for the next feature. The
 orchestrator merges the reviewed tips locally and owns the shared validation run.
 
 ## Choose The Port Shape
@@ -200,12 +205,15 @@ Merge all selected features locally first. Push the composed tip once with
 `git push origin integration-<version>:refs/heads/validation/integration-<version>`.
 This is the remote gate for all included features, so overlapping crates are tested together.
 The `personal-port-validation` workflow tests the crates the integration changes relative to its
-upstream tag plus the end-to-end crates that depend on them, runs the same tests on the plain
-upstream tag once per crate and version, and publishes a `validation-report` artifact and job
+upstream tag plus the end-to-end crates that depend on them, reuses cached upstream results
+and runs missing baselines on the plain upstream tag. It publishes a `validation-report` artifact and job
 summary listing only the failures the branch adds, with pending snapshot files. Upstream's own
 failures in CI are environment noise and appear only as a count. Read the report instead of raw
 JUnit output; wait with a single `gh run watch` rather than repeated polling.
 
+Check that the baseline covers the affected crates before attributing failures. For a runner
+interruption or suspected timing failure, retry only the affected job once on the same SHA
+and read the new report. Investigate a repeated failure before spending another CI cycle.
 Trace new failures to the relevant merge or interaction using the report. Only when attribution
 is unclear, isolate a subset on `validation/diagnostic-<name>`. Fix the owning feature or the
 integration seam and validate the corrected composed tip. An upstream test that fails
@@ -240,9 +248,11 @@ otherwise hide every unit test in its crate; publishing waits for it and the Win
 the macOS package is attached to the same release when its slower build finishes. Return failures
 to the owning feature branch.
 
-Run real-path P0 acceptance on the published Windows package with
-`scripts/personal_acceptance.py --codex <package>\bin\codex.exe` and the feature-owned smoke
-scripts its contracts name. Each case drives the packaged app-server against a deterministic model
+Verify the release SHA and package checksum. From the repository root run
+`python .agents/skills/personal-features-port/scripts/personal_acceptance.py --codex <absolute-exe> --suite`
+with Python 3.11+ and websockets 14+. Map any remaining contract P0s to separate evidence;
+report fixture results separately from tests against actual configured providers.
+Each case drives the packaged app-server against a deterministic model
 fixture with the feature flag on, and the flag-off cases confirm upstream behavior. A feature
 branch that changes its P0 scenarios updates its case in the harness in the same branch.
 
@@ -260,7 +270,8 @@ Build the target integration branch from the knowledge baseline, then:
 
 1. Merge each statically reviewed feature branch separately and preserve its commit identity. Do not squash
    all features into one integration commit.
-2. Resolve only cross-feature conflicts in integration commits.
+2. Restore the interactions in the port brief even for conflict-free merges. Follow the
+   [composition checks](references/migration-preflight.md#before-shared-validation) before CI.
 3. Carry forward integration-owned packaging and release automation.
 4. Update feature references only when stable behavior or portability constraints changed.
 5. Run the shared remote validation above. Record each included feature tip against that report.

@@ -1,14 +1,15 @@
 """Real-path acceptance for downstream personal Codex features on a packaged binary.
 
 Python 3.11+, websockets >= 14 for persisted context recovery. Usage:
-    python personal_acceptance.py --codex ABSOLUTE\\PATH\\codex.exe [--case NAME|all]
+    python personal_acceptance.py --codex ABSOLUTE\\PATH\\codex.exe [--suite | --case NAME|all]
     python personal_acceptance.py --self-test      (fixture server only, no binary)
 
 Every case owns a temporary CODEX_HOME, a working directory, a loopback Responses
 fixture serving SSE or WebSocket on /v1/responses, and one `codex app-server --stdio` process
 configured by its own `config.toml`. Assertions use captured model requests and
 app-server responses/notifications only. Prints one PASS/FAIL/SKIP line per case
-and exits non-zero when any case fails.
+and exits non-zero when any case fails. --suite also runs the repository smoke
+scripts and requires all cases to run.
 """
 
 import argparse
@@ -890,9 +891,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--codex", type=Path, help="absolute packaged codex.exe path")
-    parser.add_argument("--case", default="all", choices=("all", *CASES))
-    parser.add_argument("--self-test", action="store_true",
-                        help="exercise the fixture server only; no binary needed")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--case", default="all", choices=("all", *CASES))
+    mode.add_argument("--suite", action="store_true", help="run all cases and feature smoke scripts")
+    mode.add_argument("--self-test", action="store_true",
+                      help="exercise the fixture server only; no binary needed")
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         parser.error("Python 3.11+ is required")
@@ -908,11 +911,18 @@ def main():
             reason = CASES[name](args.codex)
             print(f"PASS {name}: {reason}", flush=True)
         except Skip as skip:
+            failed |= args.suite
             print(f"SKIP {name}: {skip}", flush=True)
         except Exception as error:
             failed = True
             message = " ".join(str(error).split()) or type(error).__name__
             print(f"FAIL {name}: {type(error).__name__}: {message[:400]}", flush=True)
+    if args.suite:
+        scripts = Path(__file__).resolve().parents[4] / "scripts"
+        for name in ("local_context_compaction_smoke.py", "subagent_continuation_smoke.py"):
+            result = subprocess.run([sys.executable, "-I", "-X", "utf8", scripts / name,
+                                     "--codex", args.codex])
+            failed |= result.returncode != 0
     sys.exit(1 if failed else 0)
 
 
