@@ -83,6 +83,15 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    pub(crate) fn token_budget_enabled(&self) -> bool {
+        self.turn.config.features.enabled(Feature::TokenBudget)
+            && !crate::local_compaction::owns_window(
+                &self.turn.config,
+                self.turn.provider.capabilities().remote_compaction,
+                &self.settings.model_info,
+            )
+    }
+
     pub(super) fn persistent_turn_budget(&self) -> Option<&PersistentTurnBudget> {
         if self.turn.root_capabilities_restricted
             || self.settings.effective_reasoning_effort() != Some(ReasoningEffort::Persistent)

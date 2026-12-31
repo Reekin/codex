@@ -720,6 +720,24 @@ pub(crate) async fn run_turn(
             sess.record_reasoning_effort_override(step_context.as_ref())
                 .await;
 
+            // Validated tool marks are installed before the next ordinary request once they
+            // release enough; prior tool results and accepted input are already recorded.
+            // Local compaction futures are boxed to keep them out of the turn task's stack frame.
+            if crate::local_compaction::enabled(&turn_context.config) {
+                Box::pin(crate::local_compaction::maybe_clean_history(
+                    &sess,
+                    &step_context,
+                ))
+                .or_cancel(&cancellation_token)
+                .await??;
+                // Cleanup installed here or by an out-of-turn request is announced before
+                // sampling.
+                if run_pending_session_start_hooks(&sess, &turn_context, &cancellation_token).await
+                {
+                    return Err(CodexErr::TurnAborted);
+                }
+            }
+
             // Construct the input that we will send to the model.
             let sampling_request_input = SamplingInput::capture(&sess, &turn_context)
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
@@ -826,6 +844,15 @@ pub(crate) async fn run_turn(
                 let model_needs_follow_up = model_needs_follow_up && !worker_self_stop;
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
                 let token_limit_reached = token_status.token_limit_reached;
+                // The request that just returned put its prefix in the prompt cache; a marking
+                // batch extends that prefix. Compaction is about to replace the history instead.
+                if !token_limit_reached
+                    && crate::local_compaction::enabled(&turn_context.config)
+                    && let Err(error) =
+                        Box::pin(crate::local_compaction::start_marking(&sess, &step_context)).await
+                {
+                    warn!(%error, "cannot start background local marking");
+                }
 
                 super::async_compaction::maybe_start(
                     &sess,
@@ -896,7 +923,7 @@ pub(crate) async fn run_turn(
                     let allow_auto_compact_fallback = !should_roll_over && !token_limit_reached;
                     super::token_budget::maybe_record(
                         sess.as_ref(),
-                        turn_context.as_ref(),
+                        &step_context,
                         token_status.base_window_tokens_remaining,
                         allow_auto_compact_fallback,
                     )
@@ -1048,7 +1075,8 @@ pub(crate) async fn run_turn(
                     // Token-budget resets do not summarize, so preserve their existing rollover
                     // policy. Keep summarizing compaction in this task to serialize history updates.
                     let config = &turn_context.config;
-                    if auto_summarization_enabled
+                    if auto_compaction_enabled
+                        && !step_context.token_budget_enabled()
                         && config.model_post_turn_compact_threshold_percent > 0
                         && !sess.input_queue.has_pending_input(&sess.active_turn).await
                         && !cancellation_token.is_cancelled()
@@ -1968,7 +1996,13 @@ async fn run_auto_compact(
         conversation.id = %sess.thread_id,
         turn.id = %turn_context.sub_id,
     );
-    if turn_context.config.features.enabled(Feature::TokenBudget) {
+    crate::local_compaction::before_full_compaction(
+        sess,
+        turn_context,
+        &step_context.settings.model_info,
+    )
+    .await;
+    if step_context.token_budget_enabled() {
         // This reset has no provider send. Recheck after preparing its world state.
         if !sess.inline_compaction_allowed(turn_context)? {
             return Ok(false);
@@ -2543,6 +2577,11 @@ pub(super) async fn built_tools(
         }
         Some(PreparedToolRecommendations::Legacy(_)) | None => None,
     };
+    // Recall reads the thread's local archive, which ephemeral threads do not have.
+    let recall_available = crate::local_compaction::enabled(&turn_context.config)
+        && sess.live_thread().is_some()
+        && (crate::local_compaction::uses_local_route(turn_context, model_info)
+            || crate::local_compaction::has_local_records(sess).await);
     let router = build_tool_router(
         sess,
         turn_context,
@@ -2553,6 +2592,7 @@ pub(super) async fn built_tools(
         step_store,
         tool_suggest_candidates.as_ref(),
         dynamic_tools,
+        recall_available,
     )?;
     if let Some(candidates) = tool_suggest_candidates
         && candidates.presentation == ToolSuggestPresentation::RecommendationContext

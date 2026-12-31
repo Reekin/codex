@@ -94,12 +94,15 @@ pub(crate) struct SessionState {
     pub(crate) pending_recorded_mail_sequence: u64,
     /// Newly recorded files awaiting best-effort lookup after the input batch is durable.
     pub(crate) pending_audio_duration_ids: BTreeSet<String>,
+    pub(crate) local_compaction: crate::local_compaction::LocalCompactionState,
     /// Cancels work bound to discarded history or a superseded Guardian evidence policy.
     pub(crate) history_reset: CancellationToken,
     pub(crate) latest_rate_limits: Option<RateLimitSnapshot>,
     pub(crate) latest_token_usage_record: Option<TokenUsageRecord>,
     /// Base-instruction and tool-definition size of the latest sampling request.
     pub(crate) request_overhead: RequestOverhead,
+    /// Usage of the turn a background marking request started in, which it may outlive.
+    pub(crate) background_compaction_usage: Option<(String, TokenUsage)>,
     pub(crate) mcp_dependency_prompted: HashSet<String>,
     /// Settings used by the latest regular user turn, used for turn-to-turn
     /// model/realtime handling on subsequent regular turns (including full-context
@@ -163,6 +166,8 @@ impl SessionState {
             latest_token_usage_record: None,
             last_sampling_cot_removed: None,
             request_overhead: RequestOverhead::default(),
+            local_compaction: crate::local_compaction::LocalCompactionState::default(),
+            background_compaction_usage: None,
             mcp_dependency_prompted: HashSet::new(),
             previous_turn_settings: None,
             last_started_turn_id: None,
@@ -237,6 +242,9 @@ impl SessionState {
     ) {
         self.last_sampling_cot_removed = None;
         Arc::make_mut(&mut self.pending_reports).retain(&items);
+        // A new full window: marking for the replaced history is cancelled.
+        self.local_compaction.reset_window();
+        self.background_compaction_usage = None;
         let invalidate_reviews = match replacement {
             HistoryReplacement::Compaction {
                 reviewer_compaction_hash,
@@ -259,6 +267,23 @@ impl SessionState {
         self.auto_compact_window.clear_prefill();
     }
 
+    /// Installs a locally compacted view; unlike a replacement, marking for the window goes on.
+    pub(crate) fn install_local_compacted_history(
+        &mut self,
+        history: ContextManager,
+        invalidate_reviews: bool,
+        window_number: u64,
+        window_ids: AutoCompactWindowIds,
+    ) {
+        if invalidate_reviews {
+            std::mem::take(&mut self.history_reset).cancel();
+        }
+        Arc::make_mut(&mut self.pending_reports).retain(history.annotated_items());
+        self.history = history;
+        self.auto_compact_window.restore(window_number, window_ids);
+        self.auto_compact_window.clear_prefill();
+    }
+
     pub(crate) fn set_token_info(&mut self, info: Option<TokenUsageInfo>) {
         self.history.set_token_info(info);
     }
@@ -276,10 +301,20 @@ impl SessionState {
             .latest_token_usage_record
             .as_ref()
             .filter(|record| record.turn_id == turn.sub_id)
-            .map_or_else(TokenUsage::default, |record| {
-                record.turn_token_usage.clone()
-            });
+            .map(|record| record.turn_token_usage.clone())
+            .or_else(|| {
+                self.background_compaction_usage
+                    .as_ref()
+                    .filter(|(id, _)| id == &turn.sub_id)
+                    .map(|(_, usage)| usage.clone())
+            })
+            .unwrap_or_default();
         turn_token_usage.add_assign(usage);
+        if let Some((id, accumulated)) = &mut self.background_compaction_usage
+            && id.as_str() == turn.sub_id
+        {
+            *accumulated = turn_token_usage.clone();
+        }
         let mut thread_token_usage = self
             .latest_token_usage_record
             .as_ref()

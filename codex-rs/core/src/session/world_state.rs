@@ -282,7 +282,7 @@ impl Session {
             )?);
         }
         world_state.add_section(model_state);
-        let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
+        let token_budget_enabled = step_context.token_budget_enabled()
             && step_context
                 .settings
                 .model_info

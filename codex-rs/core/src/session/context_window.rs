@@ -61,10 +61,11 @@ pub(crate) async fn context_window_token_status(
     sess: &Session,
     turn_context: &TurnContext,
 ) -> ContextWindowTokenStatus {
-    context_window_token_status_with_config(
+    context_window_token_status_for_model(
         sess,
         turn_context.config.as_ref(),
-        turn_context.model_info().as_ref(),
+        Some(turn_context),
+        &turn_context.capture_current_model_info(),
     )
     .await
 }
@@ -75,30 +76,14 @@ pub(crate) async fn context_window_token_status_for_model(
     actor_turn: Option<&TurnContext>,
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
-    let Some(actor_turn) = actor_turn else {
-        return context_window_token_status_with_config(sess, config, model_info).await;
-    };
-    let mut config = config.clone();
-    config.token_budget = super::token_budget::resolve_token_budget(
-        actor_turn.configured_token_budget.as_ref(),
-        actor_turn.use_model_token_budget_defaults,
-        model_info,
-    );
-    context_window_token_status_with_config(sess, &config, model_info).await
-}
-
-async fn context_window_token_status_with_config(
-    sess: &Session,
-    config: &Config,
-    model_info: &ModelInfo,
-) -> ContextWindowTokenStatus {
     let state = sess.state.lock().await;
-    context_window_token_status_for_state(&state, config, model_info)
+    context_window_token_status_for_state(&state, config, actor_turn, model_info)
 }
 
 pub(super) fn context_window_token_status_for_state(
     state: &SessionState,
     config: &Config,
+    actor_turn: Option<&TurnContext>,
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
     let active_context_tokens = state.get_total_token_usage();
@@ -141,8 +126,14 @@ pub(super) fn context_window_token_status_for_state(
     .min();
 
     // Only reserve the fallback buffer when there is a fallback prompt to use it.
-    let auto_compact_fallback_buffer_tokens = config
-        .token_budget
+    let resolved;
+    let budget = if let Some(turn) = actor_turn {
+        resolved = super::token_budget::resolve_for_model(turn, model_info);
+        &resolved
+    } else {
+        &config.token_budget
+    };
+    let auto_compact_fallback_buffer_tokens = budget
         .as_ref()
         .map_or(0, crate::config::TokenBudgetConfig::fallback_buffer_tokens);
     let buffered_auto_compact_limit = auto_compact_scope_limit

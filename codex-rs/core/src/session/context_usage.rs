@@ -84,12 +84,14 @@ impl SessionState {
         let Some(mut info) = self.token_info() else {
             return;
         };
+        let model = turn_context.capture_current_model_info();
         let status = context_window_token_status_for_state(
             self,
             &turn_context.config,
-            turn_context.model_info(),
+            Some(turn_context),
+            &model,
         );
-        let prior_reasoning = if turn_context.model_info().retains_prior_reasoning {
+        let prior_reasoning = if model.retains_prior_reasoning {
             PriorReasoning::Retained
         } else {
             PriorReasoning::Dropped
